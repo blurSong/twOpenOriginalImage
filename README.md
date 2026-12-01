@@ -21,9 +21,18 @@ When press `W` or `P` buttons or their corresponding keyborad shortcuts. The ima
 
 1. Install [ScriptCat](https://docs.scriptcat.org/en/) **or** [Tampermonkey](https://www.tampermonkey.net/) **or** [Violentmonkey (mv2)](https://violentmonkey.github.io/) (or any other userscript manager)
 
-2. Install userscript: [twOpenOriginalImage.user.js](https://github.com/blurSong/twOpenOriginalImage/raw/main/twOpenOriginalImage.user.js)
+2. Install userscript: [twOpenOriginalImage.user.js](https://raw.githubusercontent.com/blurSong/twOpenOriginalImage/main/twOpenOriginalImage.user.js)
+
+If Tampermonkey previously updated your copy from `Coxxs/twOpenOriginalImage`,
+open the install link above and confirm the update to the existing script.
+If the link opens as plain text, use the **URL** section under **Dashboard → Utilities**.
+If the script settings still show a custom **Update URL** pointing to `Coxxs`,
+replace it with the install URL above.
 
 ## Version History
+
+### 0.1.24
+- Fetch updates and script downloads from this fork.
 
 ### 0.1.21
 - Update dependencies

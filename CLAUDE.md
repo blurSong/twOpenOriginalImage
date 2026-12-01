@@ -72,10 +72,7 @@ Install the script locally in your userscript manager:
 
 ### Version Bumping
 
-Update the version in the userscript header (line 6):
-```javascript
-// @version         0.1.21
-```
+Increment `@version` in the userscript header before publishing an update.
 
 ### Configuration Flags
 
@@ -175,9 +172,9 @@ group.style.justifyContent = 'space-between';
 
 ## User Installation
 
-Users install via: https://github.com/blurSong/twOpenOriginalImage/raw/main/twOpenOriginalImage.user.js
+Users install via: https://raw.githubusercontent.com/blurSong/twOpenOriginalImage/main/twOpenOriginalImage.user.js
 
-The script auto-updates via the `@updateURL` directive in the userscript header.
+Keep `@updateURL` and `@downloadURL` pointed at this fork when updating the userscript header.
 
 ## Fork Features
 

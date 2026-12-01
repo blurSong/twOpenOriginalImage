@@ -4,7 +4,7 @@
 // @namespace       http://furyu.hatenablog.com/
 // @author          furyu
 // @license         MIT
-// @version         0.1.22
+// @version         0.1.24
 // @include         http://twitter.com/*
 // @include         https://twitter.com/*
 // @include         https://x.com/*
@@ -30,8 +30,8 @@
 // @contributionURL https://memo.furyutei.com/about#send_donation
 // @compatible      chrome+tampermonkey
 // @compatible      firefox+violentmonkey
-// @downloadURL     https://github.com/Coxxs/twOpenOriginalImage/raw/main/twOpenOriginalImage.user.js
-// @updateURL       https://github.com/Coxxs/twOpenOriginalImage/raw/main/twOpenOriginalImage.user.js
+// @downloadURL     https://raw.githubusercontent.com/blurSong/twOpenOriginalImage/main/twOpenOriginalImage.user.js
+// @updateURL       https://raw.githubusercontent.com/blurSong/twOpenOriginalImage/main/twOpenOriginalImage.user.js
 // ==/UserScript==
 
 /*
