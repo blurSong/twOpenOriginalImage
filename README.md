@@ -31,6 +31,9 @@ replace it with the install URL above.
 
 ## Version History
 
+### 0.1.26
+- Name saved images `<account>-<media ID>-orig.<extension>` when the author's handle is available. This applies to downloads, wallpaper saves, and images inside ZIP archives.
+
 ### 0.1.25
 - Fix original-image links such as `/media/example.jpg?name=orig`.
 - Save one copy in the default download folder when saving to a wallpaper folder is unavailable or fails.

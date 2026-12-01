@@ -4,7 +4,7 @@
 // @namespace       http://furyu.hatenablog.com/
 // @author          furyu
 // @license         MIT
-// @version         0.1.25
+// @version         0.1.26
 // @include         http://twitter.com/*
 // @include         https://twitter.com/*
 // @include         https://x.com/*
@@ -140,7 +140,7 @@ var OPTIONS = {
 ,   HIDE_ZIP_DOWNLOAD_SHORTCUT_IN_OVERLAY : false // true: オーバーレイ表示時にZIPダウンロードショートカット([z])を隠す
 ,   SUPPRESS_FILENAME_SUFFIX : false // true : ファイル名の接尾辞(-orig等)抑制
 ,   SHOW_IMAGES_OF_QUOTE_TWEET : true // true : 引用ツイート中の画像も対象とする
-,   SAME_FILENAME_AS_IN_ZIP : true // true : 個別ダウンロード時のファイル名をZIPのものと揃える
+,   SAME_FILENAME_AS_IN_ZIP : true // Retain the stored setting for linking preview images to the post.
 ,   HIDE_VIEW_COUNT_AND_SHARE_BUTTONS : false // true : 隐藏推文下方的浏览量显示和分享按钮
 
 ,   DOWNLOAD_WALLPAPER_PATH : '' // 壁纸保存路径
@@ -882,24 +882,37 @@ function get_img_url_orig( img_url ) {
 } // end of get_img_url_orig()
 
 
-function get_img_filename( img_url ) {
+function get_img_id( img_url ) {
+    return get_url_info( img_url ).base_url.match( /\/([^\/.?#:]+)(?:\.\w+)?(?::\w+)?$/ )?.[ 1 ];
+} // end of get_img_id()
+
+
+function get_img_filename( img_url, username ) {
     img_url = normalize_img_url( img_url );
 
-    if ( ! img_url.match( /^.+\/([^\/.]+)\.(\w+):(\w+)$/ ) ) {
+    var parts = img_url.match( /^.+\/([^\/.?#:]+)\.(\w+)(?::(\w+))?$/ );
+    if ( ! parts ) {
         return img_url;
     }
 
-    var base = RegExp.$1,
-        ext = RegExp.$2,
-        suffix = RegExp.$3;
+    var [ , base, ext, suffix ] = parts;
 
-    if ( OPTIONS.SUPPRESS_FILENAME_SUFFIX ) {
+    if ( typeof username == 'string' && /^[a-z0-9_]+$/i.test( username ) ) {
+        return username + '-' + base + '-orig.' + ext;
+    }
+
+    if ( ! suffix || OPTIONS.SUPPRESS_FILENAME_SUFFIX ) {
         return base + '.' + ext;
     }
     else {
         return base + '-' + suffix + '.' + ext;
     }
 } // end of get_img_filename()
+
+
+function get_tweet_username( tweet_url ) {
+    return ( tweet_url || '' ).match( /^(?:https?:\/\/(?:mobile\.)?(?:twitter|x)\.com)?\/((?!i\/)[a-z0-9_]+)\/status(?:es)?\/\d+(?:[\/?#]|$)/i )?.[ 1 ] || '';
+} // end of get_tweet_username()
 
 
 function get_tweet_id_from_tweet_url( tweet_url ) {
@@ -1009,28 +1022,31 @@ function get_tweet_link_on_react_twitter( tweet ) {
 } // end of get_tweet_link_on_react_twitter()
 
 
-function get_tweet_url( tweet ) {
-    var tweet_link = null;
-
-    if ( is_react_page() ) {
-        tweet_link = get_tweet_link_on_react_twitter( tweet );
-    }
-    else {
-        tweet_link = tweet.querySelector( 'a.tweet-timestamp[href*="/status/"], a[rel="url"][href*="/status/"]' );
+function get_img_username( img, tweet ) {
+    var media_link = img.closest( 'a[href*="/status/"], a[href*="/statuses/"]' ),
+        username = get_tweet_username( media_link?.href );
+    if ( username ) {
+        return username;
     }
 
-    if ( tweet_link && tweet_link.href ) {
-        return tweet_link.href.replace( /[?#].*$/, '' );
+    var post_selector = 'article, div[role="link"], [role="blockquote"], .js-quote-detail, .quoted-tweet, .QuoteTweet',
+        image_post = img.closest( post_selector ),
+        source_post = ( image_post && tweet.contains( image_post ) ) ? image_post : tweet;
+
+    function belongs_to_source( element ) {
+        var post = element.closest( post_selector );
+        return post === source_post || ! source_post.contains( post );
     }
 
-    // Fallback to current URL if on status page
-    var current_url = w.location.href;
-    if ( /\/status(?:es)?\/\d+/.test( current_url ) ) {
-        return current_url.replace( /[?#].*$/, '' );
-    }
+    var profile_link = to_array( source_post.querySelectorAll( '[data-testid="User-Name"] a[href], [data-testid="UserName"] a[href]' ) ).find( belongs_to_source ),
+        profile_username = profile_link?.href.match( /^https?:\/\/(?:mobile\.)?(?:twitter|x)\.com\/([a-z0-9_]+)\/?(?:[?#].*)?$/i )?.[ 1 ],
+        tweet_link = is_react_page() ? get_tweet_link_on_react_twitter( source_post ) : source_post.querySelector( 'a.tweet-timestamp[href*="/status/"], a[rel="url"][href*="/status/"]' ),
+        tweet_url = source_post.getAttribute( 'data-permalink-path' ) || ( tweet_link && belongs_to_source( tweet_link ) && tweet_link.href ),
+        legacy_name = to_array( source_post.querySelectorAll( '.username' ) ).find( belongs_to_source ),
+        legacy_username = legacy_name?.textContent.trim().match( /^@?([a-z0-9_]+)$/i )?.[ 1 ];
 
-    return '';
-} // end of get_tweet_url()
+    return profile_username || get_tweet_username( tweet_url ) || legacy_username || '';
+} // end of get_img_username()
 
 
 function get_text_from_element( element ) {
@@ -1387,7 +1403,7 @@ var create_download_link = ( function () {
     link_style.minWidth = '90px';
     link_style.textAlign = 'center';
 
-    function create_download_link( img_url, doc ) {
+    function create_download_link( img_url, doc, username ) {
         if ( ! doc ) {
             doc = d;
         }
@@ -1410,10 +1426,8 @@ var create_download_link = ( function () {
         link.appendChild( doc.createTextNode( OPTIONS.DOWNLOAD_HELPER_BUTTON_TEXT ) );
 
         if ( img_url ) {
-            var filename = get_img_filename( img_url );
-
             link.href = img_url;
-            link.download = filename;
+            link.download = get_img_filename( img_url, username );
         }
         return link;
     }
@@ -1675,11 +1689,11 @@ function download_zip( tweet_info_json ) {
                     return;
                 }
 
-                img_urls.forEach( function ( img_url, index ) {
+                img_urls.forEach( function ( img_url ) {
                     var img_info = img_info_dict[ img_url ],
                         img_extension = get_img_extension( img_info.filename ),
-                        //img_filename = img_info.filename;
-                        img_filename = filename_prefix + '-img' + ( index + 1 ) + '.' + img_extension;
+                        image_author = tweet_info.image_authors?.[ get_img_id( img_url ) ] ?? get_tweet_username( tweet_url ),
+                        img_filename = get_img_filename( img_url, image_author );
 
                     if ( ! img_extension ) {
                         return;
@@ -1828,6 +1842,12 @@ function download_zip( tweet_info_json ) {
 } // end of download_zip()
 
 
+function get_img_page_url( img_url, username ) {
+    // A fragment carries the author into the image tab without changing the CDN request.
+    return username ? img_url + '#twOpenOriginalImage-author=' + username : img_url;
+} // end of get_img_page_url()
+
+
 function initialize_download_helper() {
     if ( ! is_media_url() ) {
         return false;
@@ -1837,10 +1857,11 @@ function initialize_download_helper() {
         return true;
     }
 
-    var img_url = w.location.href,
+    var img_url = w.location.href.split( '#' )[ 0 ],
+        username = w.location.hash.match( /^#twOpenOriginalImage-author=([a-z0-9_]+)$/i )?.[ 1 ],
         img_referrer = d.referrer,
         is_child = /^https?:\/\/(?:tweetdeck\.|mobile\.)?(twitter|x)\.com\//.test( img_referrer ),
-        link = ( is_ie() ) ? null : create_download_link( img_url );
+        link = ( is_ie() ) ? null : create_download_link( img_url, d, username );
 
     if ( link && is_child ) {
         // TODO: 第三者のサイト上であっても、window.name にフォーマットにあった値を設定されてしまうと、指定通りに保存されてしまう
@@ -1909,15 +1930,15 @@ function initialize_download_helper() {
                 valid_img_url = await find_valid_img_url( img_url );
 
             if ( valid_img_url != img_url ) {
-                w.location.replace( valid_img_url );
+                w.location.replace( get_img_page_url( valid_img_url, username ) );
             }
-        } );
+        } )();
         return;
     }
 
     // ※ 以下、通常の window(top) として開いた場合、もしくは本スクリプトにより window.open() で開いた場合
 
-    if ( ( ! img_referrer ) || ( get_img_url( img_url ) !== get_img_url( img_referrer ) ) ) {
+    if ( ( ! img_referrer ) || ( get_img_url( img_url ) !== get_img_url( img_referrer.split( '#' )[ 0 ] ) ) ) {
         // 画像単体で開いた場合、もしくは画像以外のページからの遷移時→デフォルトで原寸画像(:orig)を開く
         let
             orig_url = get_img_url( img_url, 'orig' );
@@ -1932,7 +1953,7 @@ function initialize_download_helper() {
             ( async () => {
                 const
                     valid_img_url = await find_valid_img_url( orig_url );
-                w.location.replace( valid_img_url );
+                w.location.replace( get_img_page_url( valid_img_url, username ) );
             } )();
             return;
         }
@@ -1990,7 +2011,7 @@ function initialize_download_helper() {
             kind_link_style.color = 'olive';
         }
         else {
-            kind_link.href = get_img_url( img_url, kind );
+            kind_link.href = get_img_page_url( get_img_url( img_url, kind ), username );
         }
         kind_link_style.fontSize = '14px';
         kind_link_style.fontWeight = 'bolder';
@@ -2863,6 +2884,7 @@ function initialize( user_options ) {
                                 tweet_info_json = JSON.stringify( {
                                     url : tweet_url
                                 ,   img_urls : img_urls
+                                ,   image_authors : JSON.parse( image_overlay_close_link.getAttribute( 'data-image-authors' ) )
                                 ,   title : image_overlay_close_link.title
                                 ,   fullname : image_overlay_close_link.getAttribute( 'data-fullname' )
                                 ,   username : image_overlay_close_link.getAttribute( 'data-username' )
@@ -3202,21 +3224,19 @@ function initialize( user_options ) {
                 target_document = d;
             }
 
-            var remaining_images_counter = 0,
-                filename_prefix = get_filename_prefix( tweet_url );
+            var remaining_images_counter = 0;
 
             img_urls.forEach( function ( img_url, index ) {
                 var img = import_node( img_template, target_document ),
                     link = import_node( link_template, target_document ),
-                    img_link_container = import_node( img_link_container_template, target_document );
+                    img_link_container = import_node( img_link_container_template, target_document ),
+                    username = options.image_authors?.[ get_img_id( img_url ) ];
 
                 if ( OPTIONS.DOWNLOAD_HELPER_SCRIPT_IS_VALID ) {
-                    var download_link = create_download_link( img_url, target_document ),
+                    var download_link = create_download_link( img_url, target_document, username ),
                         download_link_container = import_node( download_link_container_template, target_document ),
                         mouse_click = object_extender( MouseClick ).init( download_link ),
-                        img_filename = ( OPTIONS.SAME_FILENAME_AS_IN_ZIP ) ? ( filename_prefix + '-img' + ( index + 1 ) + '.' + get_img_extension( img_url ) ) : download_link.download;
-
-                    download_link.href = img_url;
+                        img_filename = download_link.download;
 
                     if ( is_bookmarklet() ) {
                         mouse_click.start( function ( event ) {
@@ -3331,7 +3351,7 @@ function initialize( user_options ) {
 
                 //img.src = link.href = img_url;
                 img.src = img_url;
-                link.href = ( OPTIONS.SAME_FILENAME_AS_IN_ZIP && tweet_url ) ? ( tweet_url + '/photo/' + ( index + 1 ) ) : img_url;
+                link.href = ( OPTIONS.SAME_FILENAME_AS_IN_ZIP && tweet_url ) ? ( tweet_url + '/photo/' + ( index + 1 ) ) : get_img_page_url( img_url, username );
 
                 link.className = 'image-link';
                 link.appendChild( img );
@@ -3376,7 +3396,7 @@ function initialize( user_options ) {
         } // end of update_overlay_status()
 
 
-        function show_overlay( img_urls, tweet_url, title, start_img_url, tweet, all_img_urls ) {
+        function show_overlay( img_urls, tweet_url, title, start_img_url, tweet, all_img_urls, image_authors ) {
             if ( image_overlay_container.style.display != 'none' ) {
                 //log_error( 'show_overlay(): duplicate called' );
                 // TODO: 重複して呼ばれるケース(不正な動作)に対するガード
@@ -3543,6 +3563,7 @@ function initialize( user_options ) {
             image_overlay_close_link.setAttribute( 'data-timestamp-ms', timestamp_ms );
             image_overlay_close_link.setAttribute( 'data-img-urls', encodeURIComponent( JSON.stringify( img_urls ) ) );
             image_overlay_close_link.setAttribute( 'data-all-img-urls', encodeURIComponent( JSON.stringify( all_img_urls ) ) );
+            image_overlay_close_link.setAttribute( 'data-image-authors', JSON.stringify( image_authors ) );
 
             if ( is_night_mode() ) {
                 image_overlay_close_link.style.color = 'white';
@@ -3559,6 +3580,7 @@ function initialize( user_options ) {
 
             add_images_to_page( img_urls, tweet_url, image_overlay_image_container, {
                 start_img_url : start_img_url
+            ,   image_authors : image_authors
             ,   callback : function () {
                     if ( image_overlay_container.style.display == 'none' ) {
                         return;
@@ -4072,7 +4094,7 @@ function initialize( user_options ) {
         } // end of show_overlay()
 
 
-        function open_page( img_urls, tweet_url, title ) {
+        function open_page( img_urls, tweet_url, title, image_authors ) {
             var is_complete = false,
                 child_window_name = '_blank';
 
@@ -4138,7 +4160,7 @@ function initialize( user_options ) {
                     body.appendChild( header );
                 }
 
-                add_images_to_page( img_urls, tweet_url, body, { document : child_document } );
+                add_images_to_page( img_urls, tweet_url, body, { document : child_document, image_authors : image_authors } );
 
                 child_window.focus();
 
@@ -4275,6 +4297,7 @@ function initialize( user_options ) {
                                 } )();
                             }
                             img_urls.push( img_url );
+                            image_elements.set( img_url, img );
                         }
                     }
                     else if ( img.href ) {
@@ -4288,6 +4311,7 @@ function initialize( user_options ) {
                                 } )();
                             }
                             img_urls.push( img_url );
+                            image_elements.set( img_url, img );
                         }
                     }
                 } );
@@ -4341,6 +4365,7 @@ function initialize( user_options ) {
                 gallery_media = ( gallery ) ? gallery.querySelector( '.Gallery-media, .js-embeditem' ) : null,
                 img_objects = ( gallery_media ) ? gallery_media.querySelectorAll( 'img.media-image, img.media-img, a.med-origlink[href^="https://ton.twitter.com"]' ) : null,
                 action_list = ( gallery_media ) ? gallery_media.querySelector( '.js-media-preview-container' ) : null,
+                image_elements = new Map(),
                 img_urls = [],
                 all_img_urls = [];
 
@@ -4365,8 +4390,8 @@ function initialize( user_options ) {
                 return null;
             }
 
-            img_urls = get_img_urls( img_objects );
             all_img_urls = get_img_urls( all_img_objects );
+            img_urls = ( img_objects === all_img_objects ) ? all_img_urls : get_img_urls( img_objects );
 
             if ( img_urls.length <= 0 ) {
                 return null;
@@ -4385,6 +4410,14 @@ function initialize( user_options ) {
                 log_debug( '*** found old button and different image number', old_button.getAttribute( 'data-image-number' ), '=>', img_objects.length );
                 remove_old_button( old_button );
             }
+
+            var image_authors = Object.create( null );
+            image_elements.forEach( function ( img, img_url ) {
+                var img_id = get_img_id( img_url );
+                if ( img_id ) {
+                    image_authors[ img_id ] = get_img_username( img, source_container ) || image_authors[ img_id ] || '';
+                }
+            } );
 
             var button_container = button_container_template.cloneNode( true ),
                 button = button_container.querySelector( 'button' );
@@ -4501,6 +4534,7 @@ function initialize( user_options ) {
                             username : username,
                             timestamp_ms : timestamp_ms,
                             img_urls : target_img_urls,
+                            image_authors : image_authors,
                             title : '' // title will be fetched in download_zip if needed
                         };
 
@@ -4514,87 +4548,12 @@ function initialize( user_options ) {
 
                 if ( action == 'download_all' || action == 'download_one' ) {
                     ( async () => {
-                         // Determine which URLs to download
-                        var urls_to_download = target_img_urls;
-                        if ( action == 'download_one' ) {
-                            if ( focused_img_url ) {
-                                urls_to_download = [ focused_img_url ];
-                            }
-                        }
+                        var urls_to_download = ( action == 'download_one' && focused_img_url ) ? [ focused_img_url ] : target_img_urls;
 
-                        // Validate image URLs first
-                        for ( let ci = 0; ci < urls_to_download.length; ci ++ ) {
-                            urls_to_download[ ci ] = await find_valid_img_url( urls_to_download[ ci ] );
-                        }
-
-                        // Get tweet URL for filename prefix
-                        var tweet_link,
-                            tweet_url;
-
-                        if ( is_react_page() ) {
-                            tweet_link = get_tweet_link_on_react_twitter( tweet );
-                            tweet_url = tweet_link && tweet_link.href;
-                            if ( ! tweet_url ) {
-                                try {
-                                    tweet_url = tweet.querySelector( 'a[role="link"][href$="/photo/1"]' ).href.replace( /\/photo\/1$/, '' );
-                                }
-                                catch ( error ) {
-                                    log_error( 'cannot find tweet_url in tweet element', tweet );
-                                }
-                            }
-                        }
-                        else {
-                            tweet_link = tweet.querySelector( 'a[rel="url"][href^="https://twitter.com/"],a[rel="url"][href^="/"]' );
-                            tweet_url = tweet.getAttribute( 'data-permalink-path' ) || ( tweet_link && tweet_link.href );
-                        }
-
-                        var filename_prefix = tweet_url ? get_filename_prefix( tweet_url ) : '';
-
-                        // Download all images sequentially
-                        async function download_single_image( img_url, index ) {
-                            return new Promise( ( resolve, reject ) => {
-                                var img_filename = filename_prefix ?
-                                    ( filename_prefix + '-img' + ( index + 1 ) + '.' + get_img_extension( img_url ) ) :
-                                    get_img_filename( img_url );
-
-                                if ( typeof GM_xmlhttpRequest == 'function' ) {
-                                    GM_xmlhttpRequest( {
-                                        method : 'GET',
-                                        url : img_url,
-                                        responseType : 'blob',
-                                        onload : function ( response ) {
-                                            save_blob( img_filename, response.response );
-                                            resolve();
-                                        },
-                                        onerror : function ( response ) {
-                                            log_error( 'Download failure:', img_url, img_filename, response.status, response.statusText );
-                                            resolve(); // Continue even on error
-                                        }
-                                    } );
-                                }
-                                else {
-                                    fetch( img_url )
-                                    .then( response => response.blob() )
-                                    .then( blob => {
-                                        save_blob( img_filename, blob );
-                                        resolve();
-                                    } )
-                                    .catch( error => {
-                                        log_error( 'Download failure:', img_url, img_filename, error );
-                                        resolve(); // Continue even on error
-                                    } );
-                                }
-                            } );
-                        }
-
-                        // Download images one by one
-                        for ( let ci = 0; ci < urls_to_download.length; ci ++ ) {
-                            var index = ( action == 'download_one' && focused_img_url )
-                                        ? target_img_urls.indexOf( focused_img_url )
-                                        : ci;
-                            if ( index < 0 ) index = 0;
-
-                            await download_single_image( urls_to_download[ ci ], index );
+                        for ( const source_img_url of urls_to_download ) {
+                            var img_url = await find_valid_img_url( source_img_url ),
+                                img_filename = get_img_filename( img_url, image_authors[ get_img_id( img_url ) ] );
+                            await download_image_to_default( img_url, img_filename );
                         }
 
                         button_loading_container_style.display = 'none';
@@ -4655,10 +4614,10 @@ function initialize( user_options ) {
 
                         if ( OPTIONS.DISPLAY_OVERLAY || ( is_firefox() && is_extension() ) ) {
                             // TODO: Firefox 68.0.1 では about:blank の document が「DOMException: "Permission denied to access property "document" on cross-origin object"」となってアクセス不可のため、常にオーバーレイ表示
-                            show_overlay( target_img_urls, tweet_url, title, focused_img_url, tweet, target_all_img_urls );
+                            show_overlay( target_img_urls, tweet_url, title, focused_img_url, tweet, target_all_img_urls, image_authors );
                         }
                         else {
-                            open_page( ( focused_img_url ) ? [ focused_img_url ] : target_img_urls, tweet_url, title );
+                            open_page( ( focused_img_url ) ? [ focused_img_url ] : target_img_urls, tweet_url, title, image_authors );
                         }
                     } )();
 
@@ -4675,7 +4634,7 @@ function initialize( user_options ) {
                         if ( get_img_extension( target_img_url ) == 'webp' ) {
                             target_img_url = target_img_url.replace( /name=orig/, 'name=4096x4096' ); // webpでもname=4096x4096ならば404にならずに開ける模様
                         }
-                        return target_img_url;
+                        return get_img_page_url( target_img_url, image_authors[ get_img_id( target_img_url ) ] );
                     } );
 
                     var window_name = '_blank';
@@ -4863,10 +4822,8 @@ function initialize( user_options ) {
                 download_button = download_button_container.querySelector( 'button' );
 
             function download_all_images_to_default() {
-                var filename_prefix = get_filename_prefix( get_tweet_url( tweet ) );
-
-                img_urls.forEach( function ( img_url, index ) {
-                    var img_filename = filename_prefix + '-img' + ( index + 1 ) + '.' + get_img_extension( img_url );
+                img_urls.forEach( function ( img_url ) {
+                    var img_filename = get_img_filename( img_url, image_authors[ get_img_id( img_url ) ] );
 
                     download_image_to_default( img_url, img_filename );
                 } );
@@ -4888,10 +4845,8 @@ function initialize( user_options ) {
                 phone_wallpaper_button_container = null;
 
             function save_images_to_wallpaper( wallpaper_path ) {
-                var filename_prefix = get_filename_prefix( get_tweet_url( tweet ) );
-
-                img_urls.forEach( function ( img_url, index ) {
-                    var img_filename = filename_prefix + '-img' + ( index + 1 ) + '.' + get_img_extension( img_url );
+                img_urls.forEach( function ( img_url ) {
+                    var img_filename = get_img_filename( img_url, image_authors[ get_img_id( img_url ) ] );
 
                     save_to_wallpaper( img_url, img_filename, wallpaper_path );
                 } );
@@ -5869,8 +5824,8 @@ async function init_gm_menu() {
                 "UNDER_SUSPENSION": "停止中",
                 "HIDE_DOWNLOAD_BUTTON_AUTOMATICALLY": "ダウンロードボタンを自動的に隠す(オーバーレイ時)",
                 "HIDE_ZIP_DOWNLOAD_SHORTCUT_IN_OVERLAY": "ZIPダウンロードショートカット([z])を隠す(オーバーレイ時)",
-                "SUPPRESS_FILENAME_SUFFIX": "ファイル名の接尾辞(-orig等)抑制",
-                "SAME_FILENAME_AS_IN_ZIP": "個別ダウンロード時のファイル名をZIP中のものと揃える",
+                "SUPPRESS_FILENAME_SUFFIX": "投稿者不明の画像でファイル名の接尾辞（-orig 等）を省略する",
+                "SAME_FILENAME_AS_IN_ZIP": "プレビュー画像から元のポストにリンクする",
                 "HIDE_VIEW_COUNT_AND_SHARE_BUTTONS": "浏览量显示和分享按钮を隠す",
                 "DOWNLOAD_WALLPAPER_PATH": "壁紙保存先フォルダ(相対パス、例: Wallpaper)",
                 "DOWNLOAD_PHONE_WALLPAPER_PATH": "携帯壁紙保存先フォルダ(相対パス、例: PhoneWallpaper)",
@@ -5919,8 +5874,8 @@ async function init_gm_menu() {
                 "UNDER_SUSPENSION": "Under suspension",
                 "HIDE_DOWNLOAD_BUTTON_AUTOMATICALLY": "Hide download button automatically (on Overlay mode)",
                 "HIDE_ZIP_DOWNLOAD_SHORTCUT_IN_OVERLAY": "Hide ZIP download shortcut ([z]) in Overlay mode",
-                "SUPPRESS_FILENAME_SUFFIX": "Suppress suffix (e.g. -orig) of filename",
-                "SAME_FILENAME_AS_IN_ZIP": "Use same filename as in ZIP file when downloading alone",
+                "SUPPRESS_FILENAME_SUFFIX": "Omit filename suffixes for images with an unknown author",
+                "SAME_FILENAME_AS_IN_ZIP": "Link preview images to the original post",
                 "HIDE_VIEW_COUNT_AND_SHARE_BUTTONS": "Hide view count and share buttons",
                 "DOWNLOAD_WALLPAPER_PATH": "Wallpaper folder (relative path, e.g., Wallpaper)",
                 "DOWNLOAD_PHONE_WALLPAPER_PATH": "Phone wallpaper folder (relative path, e.g., PhoneWallpaper)",
