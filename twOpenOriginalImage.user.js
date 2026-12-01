@@ -4,7 +4,7 @@
 // @namespace       http://furyu.hatenablog.com/
 // @author          furyu
 // @license         MIT
-// @version         0.1.24
+// @version         0.1.25
 // @include         http://twitter.com/*
 // @include         https://twitter.com/*
 // @include         https://x.com/*
@@ -796,12 +796,13 @@ function normalize_img_url( source_url ) {
         format = url_info.query_map.format,
         name = url_info.query_map.name;
 
-    if ( ! format ) {
-        return source_url;
-    }
-
     if ( [ 'thumb', 'small', 'medium', 'large', 'orig', '900x900' ].indexOf( name ) < 0 ) {
         name = '';
+    }
+
+    if ( ! format ) {
+        // The extension can be in the path, as in /media/example.jpg?name=orig.
+        return ( name && /\.\w+$/.test( base_url ) ) ? base_url + ':' + name : source_url;
     }
 
     if ( base_url.match( /^(.*)\.(\w+)$/ ) ) {
@@ -1462,10 +1463,54 @@ function save_blob( filename, blob ) {
 } // end of save_blob()
 
 
-function save_to_wallpaper( img_url, filename, wallpaper_path ) {
+async function download_image_to_default( img_url, filename ) {
+    try {
+        var response;
+        if ( typeof GM_xmlhttpRequest == 'function' ) {
+            response = await new Promise( function ( resolve, reject ) {
+                GM_xmlhttpRequest( {
+                    method : 'GET',
+                    url : img_url,
+                    responseType : 'blob',
+                    onload : resolve,
+                    onerror : reject,
+                    ontimeout : reject,
+                    onabort : reject
+                } );
+            } );
+        }
+        else {
+            response = await fetch( img_url );
+        }
+
+        if ( ! ( response.status >= 200 && response.status < 300 ) ) {
+            throw new Error( 'HTTP ' + response.status + ' ' + response.statusText );
+        }
+
+        var blob = ( typeof response.blob == 'function' ) ? await response.blob() : response.response;
+        if ( ! blob || ! blob.size || ! /^image\//i.test( blob.type ) ) {
+            throw new Error( 'Expected a non-empty image response' );
+        }
+
+        save_blob( filename, blob );
+        return true;
+    }
+    catch ( error ) {
+        log_error( 'Download failure:', img_url, filename, error );
+        return false;
+    }
+} // end of download_image_to_default()
+
+
+async function save_to_wallpaper( img_url, filename, wallpaper_path ) {
     if ( ! wallpaper_path ) {
         log_warn( 'save_to_wallpaper(): wallpaper_path is not set' );
         alert( 'Wallpaper path is not set. Please configure it in settings.' );
+    }
+
+    // The default copy also serves as the fallback if the wallpaper download fails.
+    var saved_to_default = await download_image_to_default( img_url, filename );
+    if ( ! saved_to_default || ! wallpaper_path || typeof GM_download != 'function' ) {
         return;
     }
 
@@ -1484,49 +1529,23 @@ function save_to_wallpaper( img_url, filename, wallpaper_path ) {
 
     var full_path = relative_path.replace( /[\/\\]$/, '' ) + '/' + filename;
 
-    if ( typeof GM_download == 'function' ) {
+    function log_wallpaper_download_error( error ) {
+        log_error( 'Wallpaper download failure:', img_url, full_path, error );
+    }
+
+    try {
         GM_download( {
             url : img_url,
             name : full_path,
             saveAs : false,
-            onerror : function ( error ) {
-                log_error( 'save_to_wallpaper GM_download error:', error );
-                // Fallback to GM_xmlhttpRequest
-                save_to_wallpaper_via_xhr( img_url, filename );
-            }
+            onerror : log_wallpaper_download_error,
+            ontimeout : log_wallpaper_download_error
         } );
     }
-    else {
-        save_to_wallpaper_via_xhr( img_url, filename );
+    catch ( error ) {
+        log_wallpaper_download_error( error );
     }
 } // end of save_to_wallpaper()
-
-
-function save_to_wallpaper_via_xhr( img_url, full_path ) {
-    if ( typeof GM_xmlhttpRequest == 'function' ) {
-        GM_xmlhttpRequest( {
-            method : 'GET',
-            url : img_url,
-            responseType : 'blob',
-            onload : function ( response ) {
-                save_blob( full_path, response.response );
-            },
-            onerror : function ( response ) {
-                log_error( 'save_to_wallpaper_via_xhr failure:', img_url, full_path, response.status, response.statusText );
-                alert( 'Download failure:\n' + img_url );
-            }
-        } );
-    }
-    else {
-        fetch( img_url )
-        .then( response => response.blob() )
-        .then( blob => save_blob( full_path, blob ) )
-        .catch( error => {
-            log_error( 'save_to_wallpaper_via_xhr fetch failure:', img_url, full_path, error );
-            alert( 'Download failure:\n' + img_url );
-        } );
-    }
-} // end of save_to_wallpaper_via_xhr()
 
 
 function save_base64( filename, base64, mimetype ) {
@@ -2828,31 +2847,7 @@ function initialize( user_options ) {
                             var img_url = download_link.href,
                                 img_filename = download_link.download || get_img_filename( img_url );
 
-                            // Save to wallpaper path
-                            save_to_wallpaper( img_url, img_filename, wallpaper_path );
-
-                            // Also save to default download folder
-                            if ( typeof GM_xmlhttpRequest == 'function' ) {
-                                GM_xmlhttpRequest( {
-                                    method : 'GET',
-                                    url : img_url,
-                                    responseType : 'blob',
-                                    onload : function ( response ) {
-                                        save_blob( img_filename, response.response );
-                                    },
-                                    onerror : function ( response ) {
-                                        log_error( 'Download failure:', img_url, img_filename, response.status, response.statusText );
-                                    }
-                                } );
-                            }
-                            else {
-                                fetch( img_url )
-                                .then( response => response.blob() )
-                                .then( blob => save_blob( img_filename, blob ) )
-                                .catch( error => {
-                                    log_error( 'Download failure:', img_url, img_filename, error );
-                                } );
-                            }
+                            return save_to_wallpaper( img_url, img_filename, wallpaper_path );
                         } // end of image_overlay_container_save_to_wallpaper()
 
 
@@ -4873,27 +4868,7 @@ function initialize( user_options ) {
                 img_urls.forEach( function ( img_url, index ) {
                     var img_filename = filename_prefix + '-img' + ( index + 1 ) + '.' + get_img_extension( img_url );
 
-                    if ( typeof GM_xmlhttpRequest == 'function' ) {
-                        GM_xmlhttpRequest( {
-                            method : 'GET',
-                            url : img_url,
-                            responseType : 'blob',
-                            onload : function ( response ) {
-                                save_blob( img_filename, response.response );
-                            },
-                            onerror : function ( response ) {
-                                log_error( 'Download failure:', img_url, img_filename, response.status, response.statusText );
-                            }
-                        } );
-                    }
-                    else {
-                        fetch( img_url )
-                        .then( response => response.blob() )
-                        .then( blob => save_blob( img_filename, blob ) )
-                        .catch( error => {
-                            log_error( 'Download failure:', img_url, img_filename, error );
-                        } );
-                    }
+                    download_image_to_default( img_url, img_filename );
                 } );
             }
 
@@ -4918,31 +4893,7 @@ function initialize( user_options ) {
                 img_urls.forEach( function ( img_url, index ) {
                     var img_filename = filename_prefix + '-img' + ( index + 1 ) + '.' + get_img_extension( img_url );
 
-                    // Save to wallpaper path
                     save_to_wallpaper( img_url, img_filename, wallpaper_path );
-
-                    // Also save to default download folder
-                    if ( typeof GM_xmlhttpRequest == 'function' ) {
-                        GM_xmlhttpRequest( {
-                            method : 'GET',
-                            url : img_url,
-                            responseType : 'blob',
-                            onload : function ( response ) {
-                                save_blob( img_filename, response.response );
-                            },
-                            onerror : function ( response ) {
-                                log_error( 'Download failure:', img_url, img_filename, response.status, response.statusText );
-                            }
-                        } );
-                    }
-                    else {
-                        fetch( img_url )
-                        .then( response => response.blob() )
-                        .then( blob => save_blob( img_filename, blob ) )
-                        .catch( error => {
-                            log_error( 'Download failure:', img_url, img_filename, error );
-                        } );
-                    }
                 } );
             }
 

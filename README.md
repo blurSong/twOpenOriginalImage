@@ -31,6 +31,11 @@ replace it with the install URL above.
 
 ## Version History
 
+### 0.1.25
+- Fix original-image links such as `/media/example.jpg?name=orig`.
+- Save one copy in the default download folder when saving to a wallpaper folder is unavailable or fails.
+- Reject failed and non-image responses before saving an image.
+
 ### 0.1.24
 - Fetch updates and script downloads from this fork.
 
