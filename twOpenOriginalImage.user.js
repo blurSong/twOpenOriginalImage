@@ -4,7 +4,7 @@
 // @namespace       http://furyu.hatenablog.com/
 // @author          furyu
 // @license         MIT
-// @version         0.1.26
+// @version         0.1.27
 // @include         http://twitter.com/*
 // @include         https://twitter.com/*
 // @include         https://x.com/*
@@ -3351,7 +3351,7 @@ function initialize( user_options ) {
 
                 //img.src = link.href = img_url;
                 img.src = img_url;
-                link.href = ( OPTIONS.SAME_FILENAME_AS_IN_ZIP && tweet_url ) ? ( tweet_url + '/photo/' + ( index + 1 ) ) : get_img_page_url( img_url, username );
+                link.href = ( OPTIONS.SAME_FILENAME_AS_IN_ZIP && tweet_url ) ? ( options.photo_url || tweet_url + '/photo/' + ( index + 1 ) ) : get_img_page_url( img_url, username );
 
                 link.className = 'image-link';
                 link.appendChild( img );
@@ -3396,7 +3396,7 @@ function initialize( user_options ) {
         } // end of update_overlay_status()
 
 
-        function show_overlay( img_urls, tweet_url, title, start_img_url, tweet, all_img_urls, image_authors ) {
+        function show_overlay( img_urls, tweet_url, title, start_img_url, tweet, all_img_urls, image_authors, photo_url ) {
             if ( image_overlay_container.style.display != 'none' ) {
                 //log_error( 'show_overlay(): duplicate called' );
                 // TODO: 重複して呼ばれるケース(不正な動作)に対するガード
@@ -3412,7 +3412,11 @@ function initialize( user_options ) {
                 timestamp_container,
                 timestamp_ms;
 
-            if ( is_react_page() ) {
+            if ( photo_url ) {
+                username = get_tweet_username( tweet_url );
+                fullname = username;
+            }
+            else if ( is_react_page() ) {
                 //fullname_container = tweet.querySelector( 'a[role="link"] [dir="auto"] > span > span[dir="auto"]' );
                 fullname_container = tweet.querySelector( 'a[role="link"] [dir="auto"] > span' );
                 //fullname = ( fullname_container ) ? fullname_container.textContent.trim() : '';
@@ -3581,6 +3585,7 @@ function initialize( user_options ) {
             add_images_to_page( img_urls, tweet_url, image_overlay_image_container, {
                 start_img_url : start_img_url
             ,   image_authors : image_authors
+            ,   photo_url : photo_url
             ,   callback : function () {
                     if ( image_overlay_container.style.display == 'none' ) {
                         return;
@@ -4094,7 +4099,7 @@ function initialize( user_options ) {
         } // end of show_overlay()
 
 
-        function open_page( img_urls, tweet_url, title, image_authors ) {
+        function open_page( img_urls, tweet_url, title, image_authors, photo_url ) {
             var is_complete = false,
                 child_window_name = '_blank';
 
@@ -4160,7 +4165,11 @@ function initialize( user_options ) {
                     body.appendChild( header );
                 }
 
-                add_images_to_page( img_urls, tweet_url, body, { document : child_document, image_authors : image_authors } );
+                add_images_to_page( img_urls, tweet_url, body, {
+                    document : child_document,
+                    image_authors : image_authors,
+                    photo_url : photo_url
+                } );
 
                 child_window.focus();
 
@@ -4187,6 +4196,124 @@ function initialize( user_options ) {
             }
 
         } // end of open_page()
+
+
+        function get_image_click_action( alt_key_pushed, shift_key_pushed ) {
+            var action = OPTIONS.DEFAULT_ACTION_ON_CLICK_EVENT;
+            if ( shift_key_pushed ) {
+                action = OPTIONS.DEFAULT_ACTION_ON_SHIFT_CLICK_EVENT;
+            }
+            else if ( alt_key_pushed ) {
+                action = OPTIONS.DEFAULT_ACTION_ON_ALT_CLICK_EVENT;
+            }
+            return [ 'display_one', 'display_all', 'download_all', 'download_one', 'download_zip', 'do_nothing' ].includes( action ) ? action : 'display_one';
+        } // end of get_image_click_action()
+
+
+        function open_original_image_tabs( img_urls, image_authors, ctrl_key_pushed ) {
+            var target_img_urls = img_urls.map( ( img_url ) => {
+                // Open WebP at a supported size. The standalone image helper resolves its original.
+                if ( get_img_extension( img_url ) == 'webp' ) {
+                    img_url = img_url.replace( /name=orig/, 'name=4096x4096' );
+                }
+                return get_img_page_url( img_url, image_authors[ get_img_id( img_url ) ] );
+            } );
+
+            if ( typeof extension_functions != 'undefined' ) {
+                extension_functions.open_multi_tabs( target_img_urls, ctrl_key_pushed );
+            }
+            else {
+                // Open the first image last so its tab is active.
+                target_img_urls.reverse().forEach( ( img_url ) => w.open( img_url, '_blank' ) );
+            }
+        } // end of open_original_image_tabs()
+
+
+        async function handle_profile_media_click( event ) {
+            if ( event.defaultPrevented || event.button !== 0 || event.ctrlKey || event.metaKey || ( event.altKey && event.shiftKey ) ||
+                 ! /^\/[a-z0-9_]+\/media\/?$/i.test( w.location.pathname ) || ! is_valid_url() ) {
+                return;
+            }
+
+            var action = get_image_click_action( event.altKey, event.shiftKey );
+            if ( action == 'do_nothing' ) {
+                return;
+            }
+
+            var image_selector = 'img[src*="pbs.twimg.com/media/"], img[srcset*="pbs.twimg.com/media/"]',
+                status_link_selector = 'a[href*="/status/"], a[href*="/statuses/"]',
+                target = event.target,
+                link = target.closest?.( 'a[href]' ),
+                img = target.closest?.( image_selector ) || link?.querySelector( image_selector );
+
+            if ( ( ! link && ! img ) || ( link && ! link.matches( status_link_selector ) ) ) {
+                return;
+            }
+
+            // Some grids place the image and its clickable link side by side.
+            if ( ! link || ! img ) {
+                for ( var tile = ( link || img ).parentElement; tile && tile !== d.body; tile = tile.parentElement ) {
+                    var links = tile.querySelectorAll( status_link_selector ),
+                        images = tile.querySelectorAll( image_selector );
+                    if ( links.length > 1 || images.length > 1 ) {
+                        break;
+                    }
+                    link = link || links[ 0 ];
+                    img = img || images[ 0 ];
+                    if ( ( link && img ) || tile.matches( 'article, [role="listitem"], [data-testid="cellInnerDiv"]' ) ) {
+                        break;
+                    }
+                }
+            }
+
+            var source = img && ( is_media_url( img.currentSrc ) ? img.currentSrc : img.src );
+            if ( ! link || ! is_twitter( link.href ) || ! source || ! is_media_url( source ) ||
+                 ( target === img && img.classList.contains( SCRIPT_NAME + '_touched' ) ) ) {
+                return;
+            }
+
+            var post_path = link.pathname.match( /^(\/[a-z0-9_]+\/status(?:es)?\/\d+)(\/photo\/\d+)?\/?$/i );
+            if ( ! post_path || ( ! post_path[ 2 ] && ! link.contains( img ) &&
+                 ( link.closest( 'article' ) || ! link.closest( '[role="listitem"]' ) ) ) ) {
+                return;
+            }
+
+            var tweet_url = new URL( post_path[ 1 ], link.href ).href,
+                username = get_tweet_username( tweet_url ),
+                img_url = get_img_url_orig( source ),
+                img_id = get_img_id( img_url );
+            if ( ! img_id || ! get_img_extension( img_url ) ) {
+                return;
+            }
+
+            event.preventDefault();
+            event.stopPropagation();
+
+            var image_authors = { [ img_id ] : username },
+                title = img.alt || '',
+                photo_url = post_path[ 2 ] ? tweet_url + post_path[ 2 ] : tweet_url + '/photo/1';
+            if ( action == 'display_one' ) {
+                open_original_image_tabs( [ img_url ], image_authors, false );
+                return;
+            }
+
+            img_url = await find_valid_img_url( img_url );
+            if ( action == 'download_one' || action == 'download_all' ) {
+                await download_image_to_default( img_url, get_img_filename( img_url, username ) );
+            }
+            else if ( action == 'download_zip' ) {
+                download_zip( JSON.stringify( {
+                    url : tweet_url, title : title, fullname : username, username : username,
+                    img_urls : [ img_url ], image_authors : image_authors
+                } ) );
+            }
+            else if ( OPTIONS.DISPLAY_OVERLAY || ( is_firefox() && is_extension() ) ) {
+                show_overlay( [ img_url ], tweet_url, title, img_url, link, [ img_url ], image_authors, photo_url );
+            }
+            else {
+                open_page( [ img_url ], tweet_url, title, image_authors, photo_url );
+            }
+        } // end of handle_profile_media_click()
 
 
         function add_open_button( tweet ) {
@@ -4456,18 +4583,7 @@ function initialize( user_options ) {
                 button.removeAttribute( 'data-event-ctrl-key' );
                 button.removeAttribute( 'data-event-shift-key' );
 
-                // Determine action
-                var action = OPTIONS.DEFAULT_ACTION_ON_CLICK_EVENT;
-                if ( shift_key_pushed ) {
-                    action = OPTIONS.DEFAULT_ACTION_ON_SHIFT_CLICK_EVENT;
-                }
-                else if ( alt_key_pushed ) {
-                    action = OPTIONS.DEFAULT_ACTION_ON_ALT_CLICK_EVENT;
-                }
-
-                if (! ['display_one', 'display_all', 'download_all', 'download_one', 'download_zip', 'do_nothing'].includes( action ) ) {
-                    action = 'display_one';
-                }
+                var action = get_image_click_action( alt_key_pushed, shift_key_pushed );
 
                 if ( action == 'do_nothing' ) {
                     button_loading_container_style.display = 'none';
@@ -4625,32 +4741,7 @@ function initialize( user_options ) {
                 }
 
                 if ( action == 'display_one' ) {
-                    // [覚書] find_valid_img_url()してから画像を開くとボタンを押してから開くまでに顕著なタイムラグが出てしまう
-                    // →ひとまずformat=webpだけはname=4096x4096で開いておき、開いた先でname=origにリダイレクト
-                    if ( focused_img_url ) {
-                        target_img_urls = [ focused_img_url ];
-                    }
-                    target_img_urls = target_img_urls.map( ( target_img_url ) => {
-                        if ( get_img_extension( target_img_url ) == 'webp' ) {
-                            target_img_url = target_img_url.replace( /name=orig/, 'name=4096x4096' ); // webpでもname=4096x4096ならば404にならずに開ける模様
-                        }
-                        return get_img_page_url( target_img_url, image_authors[ get_img_id( target_img_url ) ] );
-                    } );
-
-                    var window_name = '_blank';
-
-                    // TODO: 順に開くと最後の画像タブがアクティブになってしまう
-                    if ( typeof extension_functions != 'undefined' ) {
-                        // 拡張機能の場合には chrome.tabs により制御
-                        extension_functions.open_multi_tabs( target_img_urls, ctrl_key_pushed );
-                    }
-                    else {
-                        // 逆順にして、最初の画像がアクティブになるようにする
-                        target_img_urls.reverse();
-                        target_img_urls.forEach( function ( img_url, index ) {
-                            w.open( img_url, '_blank' );
-                        } );
-                    }
+                    open_original_image_tabs( focused_img_url ? [ focused_img_url ] : target_img_urls, image_authors, ctrl_key_pushed );
                     button_loading_container_style.display = 'none';
 
                     return false;
@@ -4887,6 +4978,10 @@ function initialize( user_options ) {
 
             return button_container;
         } // end of add_open_button()
+
+        if ( is_twitter() && OPTIONS.OVERRIDE_CLICK_EVENT ) {
+            d.addEventListener( 'click', handle_profile_media_click, true );
+        }
 
         return add_open_button;
     } )(); // end of add_open_button()

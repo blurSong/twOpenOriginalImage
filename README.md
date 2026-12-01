@@ -31,6 +31,9 @@ replace it with the install URL above.
 
 ## Version History
 
+### 0.1.27
+- Apply the configured image-click action to photo thumbnails on profile media pages.
+
 ### 0.1.26
 - Name saved images `<account>-<media ID>-orig.<extension>` when the author's handle is available. This applies to downloads, wallpaper saves, and images inside ZIP archives.
 
