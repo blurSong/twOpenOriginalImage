@@ -2,9 +2,9 @@
 // @name            twOpenOriginalImage
 // @name:ja         Twitter 原寸びゅー
 // @namespace       http://furyu.hatenablog.com/
-// @author          furyu
+// @author          blurSong (forked from furyu)
 // @license         MIT
-// @version         0.1.27
+// @version         0.1.28
 // @include         http://twitter.com/*
 // @include         https://twitter.com/*
 // @include         https://x.com/*
@@ -23,11 +23,11 @@
 // @connect         twitter.com
 // @connect         x.com
 // @connect         twimg.com
-// @description     Open images in original size on Twitter.
+// @description     Open and download original-size images on Twitter/X.
 // @description:ja  Web版Twitter・TweetDeckで、原寸画像の表示と保存が簡単にできるようになります。
-// @homepageURL     https://github.com/Coxxs/twOpenOriginalImage/
-// @supportURL      https://github.com/Coxxs/twOpenOriginalImage/issues
-// @contributionURL https://memo.furyutei.com/about#send_donation
+// @description:zh-CN 在 Twitter/X 上查看和下载原尺寸图片，支持一键下载与壁纸保存。
+// @homepageURL     https://github.com/blurSong/twOpenOriginalImage/
+// @supportURL      https://github.com/blurSong/twOpenOriginalImage/issues
 // @compatible      chrome+tampermonkey
 // @compatible      firefox+violentmonkey
 // @downloadURL     https://raw.githubusercontent.com/blurSong/twOpenOriginalImage/main/twOpenOriginalImage.user.js
@@ -176,31 +176,40 @@ var DEBUG = false,
     is_twitter = make_is_url_function( /^https?:\/\/(?:mobile\.)?(twitter|x)\.com\// ),
     is_tweetdeck = make_is_url_function( /^https?:\/\/tweetdeck\.(twitter|x)\.com\// ),
     is_media_url = make_is_url_function( /^https?:\/\/pbs\.twimg\.com\/media\// ),
-    is_react_page = ( () => {
-        const
-            is_react_page = !! d.querySelector( 'div#react-root' );
-        return () => is_react_page;
+    is_new_x_client = ( () => {
+        let cached = null;
+        return () => {
+            if ( cached !== null ) {
+                return cached;
+            }
+            if ( ! is_twitter() ) {
+                cached = false;
+                return cached;
+            }
+            const
+                script_urls = [ ... d.querySelectorAll( 'script[src*="abs.twimg.com/"]' ) ].map( ( script ) => script.getAttribute( 'src' ) || '' ),
+                has_new_entry = script_urls.some( ( url ) => /\/x-web\/[^?#]*entry-client[^\/?#]*\.js/.test( url ) ),
+                has_old_entry = script_urls.some( ( url ) => /\/responsive-web\/client-web[^\/]*\/main\.[^\/?#]+\.js/.test( url ) );
+            if ( has_new_entry ) {
+                cached = true;
+                return cached;
+            }
+            if ( has_old_entry || d.querySelector( 'div#react-root' ) ) {
+                cached = false;
+                return cached;
+            }
+            if ( d.documentElement.hasAttribute( 'data-app-version' ) || d.querySelector( '[data-engagement-action], [data-slot="embedded-tweet-frame"], [data-slot="xds-context-menu-trigger"]' ) ) {
+                cached = true;
+                return cached;
+            }
+            return false;
+        };
     } )(),
-    is_react_twitter = ( () => {
-        const
-            is_react_twitter = is_react_page() && is_twitter();
-        return () => is_react_twitter;
-    } )(),
-    is_react_tweetdeck = ( () => {
-        const
-            is_react_tweetdeck = is_react_page() && is_tweetdeck();
-        return () => is_react_tweetdeck;
-    } )(),
-    is_legacy_twitter = ( () => {
-        const
-            is_legacy_twitter = ( ! is_react_page() ) && is_twitter();
-        return () => is_legacy_twitter;
-    } )(),
-    is_legacy_tweetdeck = ( () => {
-        const
-            is_legacy_tweetdeck = ( ! is_react_page() ) && is_tweetdeck();
-        return () => is_legacy_tweetdeck;
-    } )(),
+    is_react_page = () => ( !! d.querySelector( 'div#react-root' ) ) || is_new_x_client(),
+    is_react_twitter = () => is_react_page() && is_twitter(),
+    is_react_tweetdeck = () => is_react_page() && is_tweetdeck(),
+    is_legacy_twitter = () => ( ! is_react_page() ) && is_twitter(),
+    is_legacy_tweetdeck = () => ( ! is_react_page() ) && is_tweetdeck(),
 
     LANGUAGE = ( function () {
         var lang = 'en';
@@ -473,6 +482,15 @@ var body_computed_style = getComputedStyle( d.body );
 
 function is_night_mode() {
     if ( is_react_page() ) {
+        if ( is_new_x_client() ) {
+            var theme = d.documentElement.getAttribute( 'data-theme' );
+            if ( theme == 'dark' ) {
+                return true;
+            }
+            if ( theme == 'light' ) {
+                return false;
+            }
+        }
         // 新 Twitter 用判定
         /*
         //var header_elem = d.querySelector( 'header[role="banner"]' );
@@ -802,7 +820,15 @@ function normalize_img_url( source_url ) {
 
     if ( ! format ) {
         // The extension can be in the path, as in /media/example.jpg?name=orig.
-        return ( name && /\.\w+$/.test( base_url ) ) ? base_url + ':' + name : source_url;
+        if ( /\.\w+$/.test( base_url ) ) {
+            if ( name ) {
+                return base_url + ':' + name;
+            }
+            if ( url_info.query_map.name !== undefined ) {
+                return base_url;
+            }
+        }
+        return source_url;
     }
 
     if ( base_url.match( /^(.*)\.(\w+)$/ ) ) {
@@ -962,6 +988,293 @@ function adjust_date_for_zip( date ) {
 } // end of adjust_date_for_zip()
 
 
+const
+    NEW_X_PHOTO_LINK_SELECTOR = 'a[href*="/status/"][href*="/photo/"], a[href*="/statuses/"][href*="/photo/"]',
+    NEW_X_PHOTO_IMG_SELECTOR = 'img[src*="//pbs.twimg.com/media/"], img[srcset*="//pbs.twimg.com/media/"]';
+
+
+function get_img_src( img ) {
+    if ( ! img ) {
+        return '';
+    }
+    return ( img.currentSrc && is_media_url( img.currentSrc ) ) ? img.currentSrc : ( img.src || '' );
+} // end of get_img_src()
+
+
+function top_article( element ) {
+    var current = element && element.closest( 'article' ),
+        outer;
+
+    while ( current && ( outer = current.parentElement && current.parentElement.closest( 'article' ) ) ) {
+        current = outer;
+    }
+    return current;
+} // end of top_article()
+
+
+function get_status_url( url ) {
+    if ( ! url ) {
+        return null;
+    }
+    try {
+        var parsed = new URL( url, location.href ),
+            match = parsed.pathname.match( /^(\/[^\/]+\/status(?:es)?\/\d+)(?:\/history)?\/?$/ );
+
+        return match ? new URL( match[ 1 ], parsed.href ).href : null;
+    }
+    catch ( error ) {
+        return null;
+    }
+} // end of get_status_url()
+
+
+function get_photo_link_on_new_x_client( img ) {
+    if ( ! img ) {
+        return null;
+    }
+
+    var wrapping_link = img.closest( NEW_X_PHOTO_LINK_SELECTOR );
+    if ( wrapping_link ) {
+        return wrapping_link;
+    }
+
+    var article = img.closest( 'article' );
+    for ( var node = img.parentElement; node && ( node !== article ) && ( node !== d.body ); node = node.parentElement ) {
+        var photo_links = node.querySelectorAll( NEW_X_PHOTO_LINK_SELECTOR );
+        if ( photo_links.length > 1 ) {
+            return null;
+        }
+        if ( photo_links.length == 1 ) {
+            return photo_links[ 0 ];
+        }
+    }
+    return null;
+} // end of get_photo_link_on_new_x_client()
+
+
+function get_img_of_photo_link_on_new_x_client( photo_link ) {
+    if ( ! photo_link ) {
+        return null;
+    }
+
+    var inner_img = photo_link.querySelector( NEW_X_PHOTO_IMG_SELECTOR );
+    if ( inner_img ) {
+        return inner_img;
+    }
+
+    var article = photo_link.closest( 'article' );
+    for ( var node = photo_link.parentElement; node && ( node !== article ) && ( node !== d.body ); node = node.parentElement ) {
+        if ( node.querySelectorAll( NEW_X_PHOTO_LINK_SELECTOR ).length > 1 ) {
+            return null;
+        }
+        var img = node.querySelector( NEW_X_PHOTO_IMG_SELECTOR );
+        if ( img ) {
+            return img;
+        }
+    }
+    return null;
+} // end of get_img_of_photo_link_on_new_x_client()
+
+
+function get_tweet_link_on_new_x_client( tweet ) {
+    if ( ! tweet ) {
+        return null;
+    }
+
+    var wrapper_url = get_status_url( tweet.parentElement && tweet.parentElement.getAttribute( 'data-href' ) );
+    if ( wrapper_url ) {
+        return { href : wrapper_url };
+    }
+
+    if ( tweet.parentElement ) {
+        var sibling_hidden_link = to_array( tweet.parentElement.children ).find( ( child ) => child.tagName == 'A' && child.getAttribute( 'aria-hidden' ) == 'true' && get_status_url( child.href ) );
+        if ( sibling_hidden_link ) {
+            return { href : get_status_url( sibling_hidden_link.href ) };
+        }
+    }
+
+    var own_status_links = to_array( tweet.querySelectorAll( 'a[href*="/status/"], a[href*="/statuses/"]' ) ).filter( ( link ) => ( link.closest( 'article' ) === tweet ) && ( ! link.closest( 'div[lang]' ) ) && get_status_url( link.href ) ),
+        visible_link = own_status_links.find( ( link ) => link.getAttribute( 'aria-hidden' ) != 'true' ) || own_status_links[ 0 ];
+    if ( visible_link ) {
+        return { href : get_status_url( visible_link.href ) };
+    }
+
+    var photo_link = to_array( tweet.querySelectorAll( NEW_X_PHOTO_LINK_SELECTOR ) ).find( ( link ) => link.closest( 'article' ) === tweet );
+    if ( photo_link ) {
+        return { href : photo_link.href.replace( /\/photo\/\d+\/?$/, '' ) };
+    }
+
+    var analytics_link = to_array( tweet.querySelectorAll( 'a[href*="/analytics"]' ) ).find( ( link ) => link.closest( 'article' ) === tweet );
+    if ( analytics_link ) {
+        var analytics_status_url = get_status_url( analytics_link.href.replace( /\/analytics\/?$/, '' ) );
+        if ( analytics_status_url ) {
+            return { href : analytics_status_url };
+        }
+    }
+
+    return null;
+} // end of get_tweet_link_on_new_x_client()
+
+
+function get_author_on_new_x_client( tweet ) {
+    var tweet_link = get_tweet_link_on_new_x_client( tweet ),
+        username = get_tweet_username( tweet_link?.href || '' ),
+        fullname_container = null;
+
+    if ( tweet && username ) {
+        fullname_container = to_array( tweet.querySelectorAll( 'a[href] div[dir="auto"]' ) ).find( ( element ) => {
+            if ( element.closest( 'article' ) !== tweet ) {
+                return false;
+            }
+            var anchor = element.closest( 'a[href]' );
+            if ( ! anchor ) {
+                return false;
+            }
+            try {
+                return ( new URL( anchor.href, location.href ).pathname.replace( /\/$/, '' ).toLowerCase() == ( '/' + username ).toLowerCase() );
+            }
+            catch ( error ) {
+                return false;
+            }
+        } ) || null;
+    }
+
+    return {
+        fullname : ( fullname_container ) ? get_text_from_element( fullname_container ).trim() : '',
+        username : username,
+    };
+} // end of get_author_on_new_x_client()
+
+
+function get_react_fiber( element ) {
+    if ( ! element ) {
+        return null;
+    }
+    var key = Object.keys( element ).find( ( k ) => k.startsWith( '__reactFiber$' ) );
+    return key ? element[ key ] : null;
+} // end of get_react_fiber()
+
+
+function extract_photo_urls_from_media_list( list ) {
+    if ( ! Array.isArray( list ) ) {
+        return null;
+    }
+    var urls = list
+        .filter( ( m ) => m && ( m.type == 'photo' ) && ( m.media_url_https || m.mediaUrlHttps ) )
+        .map( ( m ) => get_img_url_orig( m.media_url_https || m.mediaUrlHttps ) );
+    return urls.length ? urls : null;
+} // end of extract_photo_urls_from_media_list()
+
+
+function get_photo_urls_from_new_x_client( element ) {
+    try {
+        var fiber = get_react_fiber( element );
+        for ( var i = 0; fiber && i < 40; i ++, fiber = fiber.return ) {
+            var props = fiber.memoizedProps;
+            if ( ! props ) {
+                continue;
+            }
+            var list = ( Array.isArray( props.media ) && props.media ) ||
+                props.tweet?.media_entities2 ||
+                props.tweet?.media_entities ||
+                props.tweet?.legacy?.extended_entities?.media ||
+                props.post?.media_entities2 ||
+                props.post?.media_entities ||
+                props.post?.legacy?.extended_entities?.media;
+            var urls = extract_photo_urls_from_media_list( list );
+            if ( urls ) {
+                return urls;
+            }
+        }
+    }
+    catch ( error ) {
+    }
+    return null;
+} // end of get_photo_urls_from_new_x_client()
+
+
+function get_photo_urls_from_react( tweet ) {
+    try {
+        var fiber = get_react_fiber( tweet );
+        for ( var i = 0; fiber && i < 40; i ++, fiber = fiber.return ) {
+            var props = fiber.memoizedProps;
+            if ( ! props ) {
+                continue;
+            }
+            var list = props.tweet?.legacy?.extended_entities?.media ||
+                props.tweet?.extended_entities?.media ||
+                props.tweet?.media_entities2 ||
+                props.tweet?.media_entities ||
+                ( Array.isArray( props.media ) && props.media );
+            var urls = extract_photo_urls_from_media_list( list );
+            if ( urls ) {
+                return urls;
+            }
+        }
+    }
+    catch ( error ) {
+    }
+    return null;
+} // end of get_photo_urls_from_react()
+
+
+function get_photo_urls_from_relay_store( element, tweet_id ) {
+    if ( ( ! element ) || ( ! tweet_id ) ) {
+        return null;
+    }
+    try {
+        var fiber = get_react_fiber( element );
+        for ( var i = 0; fiber && i < 500; i ++, fiber = fiber.return ) {
+            var props = fiber.memoizedProps;
+            var env = ( props && typeof props.getStore == 'function' && props ) ||
+                ( props?.value && typeof props.value.getStore == 'function' && props.value ) ||
+                ( props?.environment && typeof props.environment.getStore == 'function' && props.environment );
+            if ( ! env ) {
+                continue;
+            }
+            var src = env.getStore().getSource(),
+                rec = src.get( btoa( 'Tweet:' + tweet_id ) ) || src.get( 'Tweet:' + tweet_id ),
+                refs = rec?.media_entities2?.__refs || rec?.media_entities?.__refs;
+            if ( Array.isArray( refs ) && refs.length ) {
+                var urls = refs
+                    .map( ( id ) => src.get( id ) )
+                    .filter( ( m ) => m && ( m.type == 'photo' ) && ( m.media_url_https || m.mediaUrlHttps ) )
+                    .map( ( m ) => get_img_url_orig( m.media_url_https || m.mediaUrlHttps ) );
+                if ( urls.length ) {
+                    return urls;
+                }
+            }
+            break;
+        }
+    }
+    catch ( error ) {
+    }
+    return null;
+} // end of get_photo_urls_from_relay_store()
+
+
+function merge_photo_urls( react_urls, dom_urls ) {
+    if ( ( ! react_urls ) || ( react_urls.length <= dom_urls.length ) ) {
+        return dom_urls;
+    }
+    var dom_by_id = new Map();
+    dom_urls.forEach( ( url ) => {
+        var id = get_img_id( url );
+        if ( id ) {
+            dom_by_id.set( id, url );
+        }
+    } );
+    var merged = react_urls.map( ( url ) => dom_by_id.get( get_img_id( url ) ) || url );
+    dom_urls.forEach( ( url ) => {
+        var id = get_img_id( url );
+        if ( ! merged.some( ( m ) => get_img_id( m ) == id ) ) {
+            merged.push( url );
+        }
+    } );
+    return merged;
+} // end of merge_photo_urls()
+
+
 function is_tweet_detail_on_react_twitter( tweet ) {
     //return ( tweet.getAttribute( 'data-testid' ) == 'tweetDetail' );
     // ※ [2019.08.07] article[data-testid="tweetDetail"] は無くなり、article[role="article"] に置き換わっている
@@ -969,6 +1282,14 @@ function is_tweet_detail_on_react_twitter( tweet ) {
     // ※ TODO: 個別ツイートを判別方法要検討（暫定的に、個別ツイートへのリンク(タイムスタンプ)有無で判定）
     //return !! tweet.querySelector('a[role="link"][href*="/status/"] ~ a[role="link"][href*="/help.twitter.com/"]');
     // [2022.09] 個別ツイートでも 'a[role="link"][href^="/"][href*="/status/"] time' でマッチするようになったため、判定方法変更
+    if ( is_new_x_client() ) {
+        const
+            location_tweet_id = get_tweet_id_from_tweet_url( location.href ),
+            tweet_link = get_tweet_link_on_new_x_client( tweet ),
+            tweet_id = get_tweet_id_from_tweet_url( tweet_link?.href ?? '' );
+        log_debug( ( location_tweet_id == tweet_id ), `location_tweet_id=${location_tweet_id} vs tweet_id=${tweet_id}` );
+        return ( ( location_tweet_id ) && ( tweet_id ) && ( location_tweet_id == tweet_id ) );
+    }
     const
         location_tweet_id = get_tweet_id_from_tweet_url( location.href ),
         timestamp_container = tweet.querySelector( 'a[role="link"][href^="/"][href*="/status/"] time' ),
@@ -981,6 +1302,9 @@ function is_tweet_detail_on_react_twitter( tweet ) {
 
 
 function get_tweet_link_on_react_twitter( tweet ) {
+    if ( is_new_x_client() ) {
+        return get_tweet_link_on_new_x_client( tweet );
+    }
     var tweet_link,
         timestamp_container = tweet.querySelector( [
             'a[role="link"][href^="/"][href*="/status/"] time:last-of-type',
@@ -1023,10 +1347,16 @@ function get_tweet_link_on_react_twitter( tweet ) {
 
 
 function get_img_username( img, tweet ) {
-    var media_link = img.closest( 'a[href*="/status/"], a[href*="/statuses/"]' ),
+    var media_link = ( is_new_x_client() && get_photo_link_on_new_x_client( img ) ) || img.closest( 'a[href*="/status/"], a[href*="/statuses/"]' ),
         username = get_tweet_username( media_link?.href );
     if ( username ) {
         return username;
+    }
+
+    if ( is_new_x_client() ) {
+        var new_source_post = img.closest( 'article' ) || tweet,
+            new_tweet_link = get_tweet_link_on_new_x_client( new_source_post );
+        return get_tweet_username( new_tweet_link?.href ) || '';
     }
 
     var post_selector = 'article, div[role="link"], [role="blockquote"], .js-quote-detail, .quoted-tweet, .QuoteTweet',
@@ -1041,7 +1371,7 @@ function get_img_username( img, tweet ) {
     var profile_link = to_array( source_post.querySelectorAll( '[data-testid="User-Name"] a[href], [data-testid="UserName"] a[href]' ) ).find( belongs_to_source ),
         profile_username = profile_link?.href.match( /^https?:\/\/(?:mobile\.)?(?:twitter|x)\.com\/([a-z0-9_]+)\/?(?:[?#].*)?$/i )?.[ 1 ],
         tweet_link = is_react_page() ? get_tweet_link_on_react_twitter( source_post ) : source_post.querySelector( 'a.tweet-timestamp[href*="/status/"], a[rel="url"][href*="/status/"]' ),
-        tweet_url = source_post.getAttribute( 'data-permalink-path' ) || ( tweet_link && belongs_to_source( tweet_link ) && tweet_link.href ),
+        tweet_url = source_post.getAttribute( 'data-permalink-path' ) || ( tweet_link && ( ( typeof tweet_link.closest != 'function' ) || belongs_to_source( tweet_link ) ) && tweet_link.href ),
         legacy_name = to_array( source_post.querySelectorAll( '.username' ) ).find( belongs_to_source ),
         legacy_username = legacy_name?.textContent.trim().match( /^@?([a-z0-9_]+)$/i )?.[ 1 ];
 
@@ -3346,6 +3676,10 @@ function initialize( user_options ) {
                         img.src = img.src.replace( /\.jpg/, '.png' );
                         return;
                     }
+                    if ( /format=jpg/.test( img.src ) ) {
+                        img.src = img.src.replace( /format=jpg/, 'format=png' );
+                        return;
+                    }
                     check_loaded_image( event );
                 });
 
@@ -3362,7 +3696,7 @@ function initialize( user_options ) {
 
                 img_link_container.appendChild( link );
 
-                if ( img_url == start_img_url ) {
+                if ( ( img_url == start_img_url ) || ( start_img_url && get_img_id( img_url ) && ( get_img_id( img_url ) == get_img_id( start_img_url ) ) ) ) {
                     img_link_container.classList.add( 'start' );
                 }
                 img_link_container.setAttribute( 'data-image-number', index + 1 );
@@ -3412,9 +3746,14 @@ function initialize( user_options ) {
                 timestamp_container,
                 timestamp_ms;
 
-            if ( photo_url ) {
+            if ( photo_url || ( tweet && ( tweet.tagName == 'A' ) ) ) {
                 username = get_tweet_username( tweet_url );
                 fullname = username;
+            }
+            else if ( is_new_x_client() ) {
+                var new_x_author = get_author_on_new_x_client( tweet );
+                fullname = new_x_author.fullname;
+                username = new_x_author.username;
             }
             else if ( is_react_page() ) {
                 //fullname_container = tweet.querySelector( 'a[role="link"] [dir="auto"] > span > span[dir="auto"]' );
@@ -3570,10 +3909,10 @@ function initialize( user_options ) {
             image_overlay_close_link.setAttribute( 'data-image-authors', JSON.stringify( image_authors ) );
 
             if ( is_night_mode() ) {
-                image_overlay_close_link.style.color = 'white';
-                image_overlay_header.style.color = 'white';
-                image_overlay_header.style.background = '#1b2836';
-                image_overlay_header.style.borderBottom = 'solid 1px #141D26';
+                image_overlay_close_link.style.color = is_new_x_client() ? 'var(--x-fg-primary, white)' : 'white';
+                image_overlay_header.style.color = is_new_x_client() ? 'var(--x-fg-primary, white)' : 'white';
+                image_overlay_header.style.background = is_new_x_client() ? 'var(--x-bg-primary, #000000)' : '#1b2836';
+                image_overlay_header.style.borderBottom = is_new_x_client() ? 'solid 1px var(--x-border-normal, rgba(255, 255, 255, 0.15))' : 'solid 1px #141D26';
             }
             else {
                 image_overlay_close_link.style.color = 'black';
@@ -4230,8 +4569,36 @@ function initialize( user_options ) {
 
 
         async function handle_profile_media_click( event ) {
-            if ( event.defaultPrevented || event.button !== 0 || event.ctrlKey || event.metaKey || ( event.altKey && event.shiftKey ) ||
-                 ! /^\/[a-z0-9_]+\/media\/?$/i.test( w.location.pathname ) || ! is_valid_url() ) {
+            if ( event.defaultPrevented || event.button !== 0 || event.ctrlKey || event.metaKey || ( event.altKey && event.shiftKey ) || ! is_valid_url() ) {
+                return;
+            }
+
+            var target = event.target;
+            if ( ! target || target.closest?.( '[id^="' + SCRIPT_NAME + '_"], [role="menu"], [role="listbox"]' ) ) {
+                return;
+            }
+
+            // On new X UI, if a photo link inside an <article> is clicked before the throttled
+            // MutationObserver wires it up, attach listeners synchronously so bubble phase handles it.
+            if ( is_new_x_client() ) {
+                var article_photo_link = target.closest?.( NEW_X_PHOTO_LINK_SELECTOR );
+                if ( article_photo_link ) {
+                    if ( article_photo_link.hasAttribute( 'data-twooi-click' ) ) {
+                        return;
+                    }
+                    var parent_article = top_article( article_photo_link );
+                    if ( parent_article ) {
+                        add_open_button( parent_article );
+                        if ( article_photo_link.hasAttribute( 'data-twooi-click' ) ) {
+                            return;
+                        }
+                    }
+                }
+            }
+
+            var is_profile_media_page = /^\/[a-z0-9_]+\/media\/?$/i.test( w.location.pathname ),
+                is_search_media_page = /^\/search\/?$/i.test( w.location.pathname ) && /(?:^|[?&])f=(?:media|image)(?:&|$)/i.test( w.location.search );
+            if ( ! is_profile_media_page && ! is_search_media_page && ! is_new_x_client() ) {
                 return;
             }
 
@@ -4240,9 +4607,8 @@ function initialize( user_options ) {
                 return;
             }
 
-            var image_selector = 'img[src*="pbs.twimg.com/media/"], img[srcset*="pbs.twimg.com/media/"]',
+            var image_selector = NEW_X_PHOTO_IMG_SELECTOR,
                 status_link_selector = 'a[href*="/status/"], a[href*="/statuses/"]',
-                target = event.target,
                 link = target.closest?.( 'a[href]' ),
                 img = target.closest?.( image_selector ) || link?.querySelector( image_selector );
 
@@ -4266,9 +4632,14 @@ function initialize( user_options ) {
                 }
             }
 
-            var source = img && ( is_media_url( img.currentSrc ) ? img.currentSrc : img.src );
+            var source = get_img_src( img );
             if ( ! link || ! is_twitter( link.href ) || ! source || ! is_media_url( source ) ||
+                 link.hasAttribute( 'data-twooi-click' ) || target.closest?.( '[data-twooi-click]' ) ||
                  ( target === img && img.classList.contains( SCRIPT_NAME + '_touched' ) ) ) {
+                return;
+            }
+
+            if ( ! is_profile_media_page && ! is_search_media_page && link.closest( 'article' ) ) {
                 return;
             }
 
@@ -4277,8 +4648,12 @@ function initialize( user_options ) {
                  ( link.closest( 'article' ) || ! link.closest( '[role="listitem"]' ) ) ) ) {
                 return;
             }
+            if ( ! is_profile_media_page && ! is_search_media_page && ! post_path[ 2 ] ) {
+                return;
+            }
 
             var tweet_url = new URL( post_path[ 1 ], link.href ).href,
+                tweet_id = get_tweet_id_from_tweet_url( tweet_url ),
                 username = get_tweet_username( tweet_url ),
                 img_url = get_img_url_orig( source ),
                 img_id = get_img_id( img_url );
@@ -4289,29 +4664,51 @@ function initialize( user_options ) {
             event.preventDefault();
             event.stopPropagation();
 
-            var image_authors = { [ img_id ] : username },
+            var relay_urls = is_new_x_client() ? get_photo_urls_from_relay_store( link, tweet_id ) : null,
+                target_urls = ( relay_urls && relay_urls.length > 1 ) ? merge_photo_urls( relay_urls, [ img_url ] ) : [ img_url ],
+                image_authors = Object.create( null ),
                 title = img.alt || '',
-                photo_url = post_path[ 2 ] ? tweet_url + post_path[ 2 ] : tweet_url + '/photo/1';
+                photo_num = post_path[ 2 ] ? parseInt( post_path[ 2 ].replace( /^\/photo\//, '' ), 10 ) : 1,
+                start_img_url = ( target_urls[ photo_num - 1 ] ) || target_urls.find( ( u ) => get_img_id( u ) == img_id ) || img_url,
+                single_photo_url = ( target_urls.length == 1 ) ? ( post_path[ 2 ] ? tweet_url + post_path[ 2 ] : tweet_url + '/photo/1' ) : undefined;
+
+            target_urls.forEach( function ( u ) {
+                var id = get_img_id( u );
+                if ( id ) {
+                    image_authors[ id ] = username;
+                }
+            } );
+
             if ( action == 'display_one' ) {
-                open_original_image_tabs( [ img_url ], image_authors, false );
+                open_original_image_tabs( [ start_img_url ], image_authors, false );
                 return;
             }
 
-            img_url = await find_valid_img_url( img_url );
-            if ( action == 'download_one' || action == 'download_all' ) {
-                await download_image_to_default( img_url, get_img_filename( img_url, username ) );
+            if ( action == 'download_one' ) {
+                start_img_url = await find_valid_img_url( start_img_url );
+                await download_image_to_default( start_img_url, get_img_filename( start_img_url, username ) );
+                return;
+            }
+
+            start_img_url = await find_valid_img_url( start_img_url );
+            target_urls = await Promise.all( target_urls.map( ( u ) => find_valid_img_url( u ) ) );
+
+            if ( action == 'download_all' ) {
+                for ( const u of target_urls ) {
+                    await download_image_to_default( u, get_img_filename( u, username ) );
+                }
             }
             else if ( action == 'download_zip' ) {
                 download_zip( JSON.stringify( {
                     url : tweet_url, title : title, fullname : username, username : username,
-                    img_urls : [ img_url ], image_authors : image_authors
+                    img_urls : target_urls, image_authors : image_authors
                 } ) );
             }
             else if ( OPTIONS.DISPLAY_OVERLAY || ( is_firefox() && is_extension() ) ) {
-                show_overlay( [ img_url ], tweet_url, title, img_url, link, [ img_url ], image_authors, photo_url );
+                show_overlay( target_urls, tweet_url, title, start_img_url, link, target_urls, image_authors, single_photo_url );
             }
             else {
-                open_page( [ img_url ], tweet_url, title, image_authors, photo_url );
+                open_page( target_urls, tweet_url, title, image_authors, single_photo_url );
             }
         } // end of handle_profile_media_click()
 
@@ -4331,6 +4728,13 @@ function initialize( user_options ) {
                     old_button.classList.add( 'removed' );
                 }
                 if ( old_button.parentNode ) {
+                    [ 'DownloadButton', 'WallpaperButton', 'PhoneWallpaperButton' ].forEach( function ( suffix ) {
+                        to_array( old_button.parentNode.querySelectorAll( '.' + SCRIPT_NAME + suffix ) ).forEach( function ( extra_button ) {
+                            if ( extra_button.parentNode ) {
+                                extra_button.parentNode.removeChild( extra_button );
+                            }
+                        } );
+                    } );
                     old_button.parentNode.removeChild( old_button );
                 }
                 old_button = null;
@@ -4342,6 +4746,12 @@ function initialize( user_options ) {
                     offset;
 
                 try {
+                    if ( is_new_x_client() ) {
+                        var photo_link = get_photo_link_on_new_x_client( img_object );
+                        number = parseInt( photo_link.href.replace( /^.*\/photo\//, '' ), 10 );
+                        offset = ( img_object.closest( 'article' ) === tweet ) ? 0 : 100;
+                        return offset + number;
+                    }
                     number = parseInt( search_ancestor_by_attribute( img_object, 'href' ).href.replace( /^.*\/photo\//, '' ), 10 );
                     if ( is_react_page() ) {
                         //offset = ( search_ancestor_by_attribute( img_object, 'role', 'blockquote' ) ) ? 10 : 0;
@@ -4361,7 +4771,34 @@ function initialize( user_options ) {
             function get_img_objects( container ) {
                 var img_objects = [];
 
-                if ( is_react_page() ) {
+                if ( is_new_x_client() ) {
+                    var seen = new Set();
+                    img_objects = to_array( container.querySelectorAll( NEW_X_PHOTO_LINK_SELECTOR ) )
+                        .map( ( photo_link ) => get_img_of_photo_link_on_new_x_client( photo_link ) )
+                        .filter( ( img_object ) => {
+                            if ( ( ! img_object ) || seen.has( img_object ) ) {
+                                return false;
+                            }
+                            seen.add( img_object );
+                            if ( OPTIONS.SHOW_IMAGES_OF_QUOTE_TWEET ) {
+                                return true;
+                            }
+                            return ( img_object.closest( 'article' ) === container );
+                        } )
+                        .sort( ( img_object1, img_object2 ) => {
+                            var num1 = get_img_number( img_object1 ),
+                                num2 = get_img_number( img_object2 );
+
+                            if ( num1 < num2 ) {
+                                return -1;
+                            }
+                            else if ( num2 < num1 ) {
+                                return 1;
+                            }
+                            return 0;
+                        } );
+                }
+                else if ( is_react_page() ) {
                     img_objects = to_array( container.querySelectorAll( 'div[aria-label] > img[src*="//pbs.twimg.com/media/"]' ) ).filter( ( img_object ) => {
                         if ( OPTIONS.SHOW_IMAGES_OF_QUOTE_TWEET ) {
                             return true;
@@ -4412,10 +4849,11 @@ function initialize( user_options ) {
                 var img_urls = [];
 
                 to_array( img_objects ).forEach( function ( img ) {
-                    var img_url;
+                    var img_url,
+                        img_src = get_img_src( img );
 
-                    if ( img.src ) {
-                        img_url = get_img_url_orig( img.src );
+                    if ( img_src ) {
+                        img_url = get_img_url_orig( img_src );
 
                         if ( ! /tweetdeck/.test( img_url ) ) {
                             if ( OPTIONS.SWAP_IMAGE_URL ) {
@@ -4496,7 +4934,15 @@ function initialize( user_options ) {
                 img_urls = [],
                 all_img_urls = [];
 
-            if ( is_react_page() ) {
+            if ( is_new_x_client() ) {
+                if ( ! action_list ) {
+                    var own_groups = to_array( tweet.querySelectorAll( '[role="group"]' ) ).filter( ( group ) => group.closest( 'article' ) === tweet );
+                    action_list = own_groups.find( ( group ) => group.querySelector( '[data-engagement-action="reply"]' ) ) ||
+                                  own_groups.find( ( group ) => group.querySelector( '[data-engagement-action]' ) ) ||
+                                  own_groups[ 0 ] || null;
+                }
+            }
+            else if ( is_react_page() ) {
                 if ( ! action_list ) {
                     if ( is_tweet_detail_on_react_twitter( tweet ) ) {
                         action_list = get_tweet_link_on_react_twitter( tweet );
@@ -4530,7 +4976,19 @@ function initialize( user_options ) {
             }
 
             if ( is_react_page() && old_button ) {
-                if ( old_button.getAttribute( 'data-image-number' ) == img_objects.length ) {
+                var all_images_touched = to_array( img_objects ).every( function ( img ) {
+                    if ( ! img.classList.contains( SCRIPT_NAME + '_touched' ) ) {
+                        return false;
+                    }
+                    if ( is_new_x_client() ) {
+                        var photo_link = get_photo_link_on_new_x_client( img );
+                        if ( photo_link && ( ! photo_link.hasAttribute( 'data-twooi-click' ) ) ) {
+                            return false;
+                        }
+                    }
+                    return true;
+                } );
+                if ( ( old_button.getAttribute( 'data-image-number' ) == img_objects.length ) && ( ( ! OPTIONS.OVERRIDE_CLICK_EVENT ) || all_images_touched ) ) {
                     log_debug( 'found old button and same image number', old_button );
                     return null;
                 }
@@ -4545,6 +5003,57 @@ function initialize( user_options ) {
                     image_authors[ img_id ] = get_img_username( img, source_container ) || image_authors[ img_id ] || '';
                 }
             } );
+
+            if ( is_new_x_client() ) {
+                var new_x_merged = [];
+                [
+                    all_img_objects.filter( ( img ) => img.closest( 'article' ) === tweet ),
+                    all_img_objects.filter( ( img ) => img.closest( 'article' ) !== tweet ),
+                ].forEach( function ( level ) {
+                    if ( ! level.length ) {
+                        return;
+                    }
+                    var level_dom_urls = level.map( ( img ) => get_img_url_orig( get_img_src( img ) ) ),
+                        level_react_urls = get_photo_urls_from_new_x_client( level[ 0 ] ),
+                        level_merged = merge_photo_urls( level_react_urls, level_dom_urls ),
+                        level_author = get_img_username( level[ 0 ], source_container );
+                    level_merged.forEach( function ( url ) {
+                        var id = get_img_id( url );
+                        if ( id && level_author && ( ! image_authors[ id ] ) ) {
+                            image_authors[ id ] = level_author;
+                        }
+                        new_x_merged.push( url );
+                    } );
+                } );
+                if ( new_x_merged.length > all_img_urls.length ) {
+                    all_img_urls = new_x_merged;
+                    if ( img_objects === all_img_objects ) {
+                        img_urls = all_img_urls;
+                    }
+                }
+            }
+            else if ( is_react_page() ) {
+                var own_rweb_imgs = all_img_objects.filter( ( img ) => ! img.closest( 'div[role="link"], [role="blockquote"]' ) );
+                if ( own_rweb_imgs.length ) {
+                    var react_urls = get_photo_urls_from_react( tweet );
+                    if ( react_urls && ( react_urls.length > own_rweb_imgs.length ) ) {
+                        var own_dom_urls = own_rweb_imgs.map( ( img ) => get_img_url_orig( get_img_src( img ) ) ),
+                            quote_dom_urls = all_img_objects.filter( ( img ) => img.closest( 'div[role="link"], [role="blockquote"]' ) ).map( ( img ) => get_img_url_orig( get_img_src( img ) ) ),
+                            own_merged = merge_photo_urls( react_urls, own_dom_urls ),
+                            own_author = get_img_username( own_rweb_imgs[ 0 ], source_container );
+                        own_merged.forEach( function ( url ) {
+                            var id = get_img_id( url );
+                            if ( id && own_author && ( ! image_authors[ id ] ) ) {
+                                image_authors[ id ] = own_author;
+                            }
+                        } );
+                        all_img_urls = own_merged.concat( quote_dom_urls );
+                        if ( img_objects === all_img_objects ) {
+                            img_urls = all_img_urls;
+                        }
+                    }
+                }
+            }
 
             var button_container = button_container_template.cloneNode( true ),
                 button = button_container.querySelector( 'button' );
@@ -4608,7 +5117,24 @@ function initialize( user_options ) {
                             timestamp_ms;
 
                         // Extract Tweet Info
-                        if ( is_react_page() ) {
+                        if ( is_new_x_client() ) {
+                            tweet_link = get_tweet_link_on_new_x_client( tweet );
+                            tweet_url = tweet_link && tweet_link.href;
+
+                            if ( ! tweet_url ) {
+                                try {
+                                    tweet_url = tweet.querySelector( NEW_X_PHOTO_LINK_SELECTOR ).href.replace( /\/photo\/\d+\/?$/, '' );
+                                }
+                                catch ( error ) {
+                                    log_error( 'cannot find tweet_url in tweet element', tweet );
+                                }
+                            }
+
+                            var new_x_zip_author = get_author_on_new_x_client( tweet );
+                            fullname = new_x_zip_author.fullname;
+                            username = new_x_zip_author.username;
+                        }
+                        else if ( is_react_page() ) {
                             tweet_link = get_tweet_link_on_react_twitter( tweet );
                             tweet_url = tweet_link && tweet_link.href;
 
@@ -4683,12 +5209,8 @@ function initialize( user_options ) {
                         if ( focused_img_url ) {
                             focused_img_url = await find_valid_img_url( focused_img_url );
                         }
-                        for ( let ci = 0; ci < target_img_urls.length; ci ++ ) {
-                            target_img_urls[ ci ] = await find_valid_img_url( target_img_urls[ ci ] );
-                        }
-                        for ( let ci = 0; ci < target_all_img_urls.length; ci ++ ) {
-                            target_all_img_urls[ ci ] = await find_valid_img_url( target_all_img_urls[ ci ] );
-                        }
+                        target_img_urls = await Promise.all( target_img_urls.map( ( url ) => find_valid_img_url( url ) ) );
+                        target_all_img_urls = await Promise.all( target_all_img_urls.map( ( url ) => find_valid_img_url( url ) ) );
 
                         var tweet_link,
                             tweet_url,
@@ -4696,7 +5218,20 @@ function initialize( user_options ) {
                             title,
                             article;
 
-                        if ( is_react_page() ) {
+                        if ( is_new_x_client() ) {
+                            tweet_link = get_tweet_link_on_new_x_client( tweet );
+                            tweet_url = tweet_link && tweet_link.href;
+                            if ( ! tweet_url ) {
+                                try {
+                                    tweet_url = tweet.querySelector( NEW_X_PHOTO_LINK_SELECTOR ).href.replace( /\/photo\/\d+\/?$/, '' );
+                                }
+                                catch ( error ) {
+                                    log_error( 'cannot find tweet_url in tweet element', tweet );
+                                }
+                            }
+                            tweet_text = to_array( tweet.querySelectorAll( 'div[lang][dir="auto"], div[dir="auto"].whitespace-pre-wrap' ) ).find( ( el ) => el.closest( 'article' ) === tweet ) || null;
+                        }
+                        else if ( is_react_page() ) {
                             tweet_link = get_tweet_link_on_react_twitter( tweet );
                             tweet_url = tweet_link && tweet_link.href;
                             if ( ! tweet_url ) {
@@ -4788,7 +5323,7 @@ function initialize( user_options ) {
                             button_container.style.marginTop = '4px';
                         }
                         else if ( is_react_twitter() ) {
-                            var previous_element = button_container.previousSibling;
+                            var previous_element = button_container.previousElementSibling;
 
                             if ( previous_element ) {
                                 if ( ( previous_element.tagName == 'A' ) && ( previous_element.getAttribute( 'role' ) == 'link' ) ) {
@@ -4829,6 +5364,8 @@ function initialize( user_options ) {
                         fire_event( img, 'remove-image-events' );
                     }
 
+                    var click_target = ( is_new_x_client() && get_photo_link_on_new_x_client( img ) ) || img;
+
                     var open_target_image = ( function () {
                         var lock_event = false;
 
@@ -4838,7 +5375,14 @@ function initialize( user_options ) {
                                 return;
                             }
 
-                            if ( ( event.shiftKey && event.altKey ) || event.ctrlKey ) {
+                            if ( event.button !== 0 ) {
+                                return;
+                            }
+
+                            if ( ( event.shiftKey && event.altKey ) || event.ctrlKey || event.metaKey ) {
+                                if ( is_new_x_client() ) {
+                                    return;
+                                }
                                 // [Alt] / [option] キー押下時には、デフォルト動作を実施
                                 lock_event = true;
                                 event.preventDefault();
@@ -4853,8 +5397,9 @@ function initialize( user_options ) {
                             button.setAttribute( 'data-event-ctrl-key', event.ctrlKey ? 'yes' : 'no' );
                             button.setAttribute( 'data-event-shift-key', event.shiftKey ? 'yes' : 'no' );
 
-                            if ( img.src ) {
-                                button.setAttribute( 'data-target-img-url', get_img_url_orig( img.src ) );
+                            var img_src = get_img_src( img );
+                            if ( img_src ) {
+                                button.setAttribute( 'data-target-img-url', get_img_url_orig( img_src ) );
                                 button.click();
                             }
                             else if ( img.href ) {
@@ -4875,17 +5420,19 @@ function initialize( user_options ) {
 
                     function remove_image_events( event ) {
                         remove_event( img, 'remove-image-events', remove_image_events );
-                        remove_event( img, 'click', open_target_image );
+                        remove_event( click_target, 'click', open_target_image );
+                        click_target.removeAttribute( 'data-twooi-click' );
                         img.classList.remove( SCRIPT_NAME + '_touched' );
                     } // end of remove_image_events()
 
 
                     if ( ! has_some_classes( img, 'med-origlink' ) ) {
-                        add_event( img, 'click', open_target_image );
+                        add_event( click_target, 'click', open_target_image );
                         add_event( img, 'remove-image-events', remove_image_events );
+                        click_target.setAttribute( 'data-twooi-click', '' );
                     }
 
-                    if ( img.classList.contains( 'media-image' ) || is_react_page() ) {
+                    if ( ( img.classList.contains( 'media-image' ) || is_react_page() ) && ( ! is_new_x_client() ) ) {
                         img.style.pointerEvents = 'auto';
                     }
 
@@ -4912,12 +5459,13 @@ function initialize( user_options ) {
             var download_button_container = download_button_template.cloneNode( true ),
                 download_button = download_button_container.querySelector( 'button' );
 
-            function download_all_images_to_default() {
-                img_urls.forEach( function ( img_url ) {
-                    var img_filename = get_img_filename( img_url, image_authors[ get_img_id( img_url ) ] );
+            async function download_all_images_to_default() {
+                for ( const source_img_url of img_urls ) {
+                    var img_url = await find_valid_img_url( source_img_url ),
+                        img_filename = get_img_filename( img_url, image_authors[ get_img_id( img_url ) ] );
 
-                    download_image_to_default( img_url, img_filename );
-                } );
+                    await download_image_to_default( img_url, img_filename );
+                }
             }
 
             add_event( download_button, 'click', function ( event ) {
@@ -4935,12 +5483,13 @@ function initialize( user_options ) {
             var wallpaper_button_container = null,
                 phone_wallpaper_button_container = null;
 
-            function save_images_to_wallpaper( wallpaper_path ) {
-                img_urls.forEach( function ( img_url ) {
-                    var img_filename = get_img_filename( img_url, image_authors[ get_img_id( img_url ) ] );
+            async function save_images_to_wallpaper( wallpaper_path ) {
+                for ( const source_img_url of img_urls ) {
+                    var img_url = await find_valid_img_url( source_img_url ),
+                        img_filename = get_img_filename( img_url, image_authors[ get_img_id( img_url ) ] );
 
-                    save_to_wallpaper( img_url, img_filename, wallpaper_path );
-                } );
+                    await save_to_wallpaper( img_url, img_filename, wallpaper_path );
+                }
             }
 
             if ( OPTIONS.DOWNLOAD_WALLPAPER_PATH ) {
@@ -4994,51 +5543,54 @@ function initialize( user_options ) {
 
         var target_elements = [];
 
+        function hide_action_bar_item( element ) {
+            var container = element,
+                max_depth = 6,
+                depth = 0;
+
+            while ( container && depth < max_depth ) {
+                var parent = container.parentElement;
+                if ( parent && parent.getAttribute( 'role' ) === 'group' ) {
+                    var has_other_action = to_array( container.querySelectorAll( '[data-engagement-action], [data-testid]' ) ).some( function ( item ) {
+                        if ( ( item === element ) || element.contains( item ) || item.contains( element ) ) {
+                            return false;
+                        }
+                        var action = item.getAttribute( 'data-engagement-action' ) || item.getAttribute( 'data-testid' ) || '';
+                        return [ 'reply', 'retweet', 'like', 'bookmark' ].includes( action );
+                    } );
+                    var target = has_other_action ? element : container;
+                    if ( target.style.display !== 'none' ) {
+                        target.style.display = 'none';
+                        target_elements.push( target );
+                    }
+                    break;
+                }
+                container = parent;
+                depth ++;
+            }
+        }
+
         if ( is_react_page() ) {
             // React版Twitter/X
             // Twitter的推文底部按钮通常在 div[role="group"] 中，使用flex布局
 
-            // 策略1: 直接隐藏浏览量链接（通过 /analytics 路径）
-            var analytics_links = node.querySelectorAll( 'a[href*="/analytics"], a[role="link"][href*="/analytics"]' );
-            analytics_links.forEach( function( link ) {
-                // 找到包含这个链接的最外层容器（通常是和其他按钮同级的div）
-                var container = link;
-                var max_depth = 6;
-                var depth = 0;
+            // 策略1: 直接隐藏浏览量链接（通过 /analytics 路径或新 UI 浏览量标记）
+            var analytics_links = node.querySelectorAll( [
+                'a[href*="/analytics"]',
+                'a[role="link"][href*="/analytics"]',
+                '[data-engagement-action="views"]',
+                '[data-engagement-action="analytics"]',
+                '[role="group"] a[aria-label*="views" i]',
+                '[role="group"] a[aria-label*="次查看"]',
+                '[role="group"] a[aria-label*="次檢視"]',
+                '[role="group"] a[aria-label*="回表示"]',
+                '[role="group"] a[aria-label*="조회"]',
+            ].join( ', ' ) );
+            analytics_links.forEach( hide_action_bar_item );
 
-                // 向上查找，直到找到role="group"的父元素或其直接子元素
-                while ( container && depth < max_depth ) {
-                    var parent = container.parentElement;
-                    if ( parent && parent.getAttribute( 'role' ) === 'group' ) {
-                        // 找到了group，隐藏container（group的直接子元素）
-                        container.style.display = 'none';
-                        target_elements.push( container );
-                        break;
-                    }
-                    container = parent;
-                    depth++;
-                }
-            } );
-
-            // 策略2: 隐藏分享按钮（通过 data-testid="share"）
-            var share_buttons = node.querySelectorAll( 'button[data-testid="share"], div[data-testid="share"]' );
-            share_buttons.forEach( function( button ) {
-                // 找到按钮的容器（与其他按钮同级的div）
-                var container = button;
-                var max_depth = 6;
-                var depth = 0;
-
-                while ( container && depth < max_depth ) {
-                    var parent = container.parentElement;
-                    if ( parent && parent.getAttribute( 'role' ) === 'group' ) {
-                        container.style.display = 'none';
-                        target_elements.push( container );
-                        break;
-                    }
-                    container = parent;
-                    depth++;
-                }
-            } );
+            // 策略2: 隐藏分享按钮（通过 data-testid="share" 或新 UI data-engagement-action="share"）
+            var share_buttons = node.querySelectorAll( 'button[data-testid="share"], div[data-testid="share"], [data-engagement-action="share"]' );
+            share_buttons.forEach( hide_action_bar_item );
 
             // 策略3: 通过aria-label查找分享按钮
             var all_buttons = node.querySelectorAll( 'button[aria-label]' );
@@ -5051,20 +5603,7 @@ function initialize( user_options ) {
                                aria_label.toLowerCase().includes( 'share this' );
 
                 if ( is_share ) {
-                    var container = button;
-                    var max_depth = 6;
-                    var depth = 0;
-
-                    while ( container && depth < max_depth ) {
-                        var parent = container.parentElement;
-                        if ( parent && parent.getAttribute( 'role' ) === 'group' ) {
-                            container.style.display = 'none';
-                            target_elements.push( container );
-                            break;
-                        }
-                        container = parent;
-                        depth++;
-                    }
+                    hide_action_bar_item( button );
                 }
             } );
 
@@ -5088,7 +5627,16 @@ function initialize( user_options ) {
             var button_groups = node.querySelectorAll( 'div[role="group"]' );
             button_groups.forEach( function( group ) {
                 // 检查这个group是否包含推文交互按钮（回复、转推、喜欢、书签等）
-                var has_interaction_buttons = group.querySelector( 'button[data-testid="reply"], button[data-testid="retweet"], button[data-testid="like"], button[data-testid="bookmark"]' );
+                var has_interaction_buttons = group.querySelector( [
+                    'button[data-testid="reply"]',
+                    'button[data-testid="retweet"]',
+                    'button[data-testid="like"]',
+                    'button[data-testid="bookmark"]',
+                    '[data-engagement-action="reply"]',
+                    '[data-engagement-action="retweet"]',
+                    '[data-engagement-action="like"]',
+                    '[data-engagement-action="bookmark"]',
+                ].join( ', ' ) );
 
                 if ( has_interaction_buttons ) {
                     // 确保flex布局能够正确分布剩余的按钮
@@ -5114,7 +5662,25 @@ function initialize( user_options ) {
             tweet,
             ancestor;
 
-        if ( is_react_page() ) {
+        if ( is_new_x_client() ) {
+            tweet_list = to_array( node.querySelectorAll( 'article' ) ).filter( ( article ) => {
+                if ( article.parentElement && article.parentElement.closest( 'article' ) ) {
+                    return false;
+                }
+                if ( ! article.querySelector( NEW_X_PHOTO_LINK_SELECTOR ) ) {
+                    return false;
+                }
+                return ( !! add_open_button( article ) );
+            } );
+
+            log_debug( '*** added button number: ', tweet_list.length );
+
+            // 隐藏浏览量和分享按钮
+            if ( OPTIONS.HIDE_VIEW_COUNT_AND_SHARE_BUTTONS ) {
+                hide_view_count_and_share_buttons( node );
+            }
+        }
+        else if ( is_react_page() ) {
             /*
             //if ( ! search_ancestor_by_attribute( node, 'data-testid', 'primaryColumn', true ) ) {
             //    return false;
@@ -5203,6 +5769,33 @@ function initialize( user_options ) {
         if ( is_react_page() ) {
             if ( ! /^\/i\/keyboard_shortcuts/.test( new URL( location.href ).pathname ) ) {
                 return false;
+            }
+
+            if ( is_new_x_client() ) {
+                var shortcut_lists = d.querySelectorAll( '[role="dialog"] ul' );
+                if ( shortcut_lists.length <= 0 ) {
+                    return false;
+                }
+                var shortcut_list = shortcut_lists[ shortcut_lists.length - 1 ];
+                if ( shortcut_list.querySelector( '.' + SCRIPT_NAME + '_key_help' ) ) {
+                    return false;
+                }
+                var shortcut_items = shortcut_list.querySelectorAll( ':scope > li' );
+                if ( shortcut_items.length < 1 ) {
+                    return false;
+                }
+                var shortcut_item = shortcut_items[ shortcut_items.length - 1 ].cloneNode( true ),
+                    label_element = shortcut_item.querySelector( 'span' ),
+                    kbd_elements = to_array( shortcut_item.querySelectorAll( 'kbd' ) );
+                if ( ( ! label_element ) || ( kbd_elements.length < 1 ) ) {
+                    return false;
+                }
+                shortcut_item.classList.add( SCRIPT_NAME + '_key_help' );
+                label_element.textContent = OPTIONS.HELP_KEYPRESS_DISPLAY_IMAGES;
+                kbd_elements[ 0 ].textContent = OPTIONS.HELP_KEYCHAR_DISPLAY_IMAGES.toUpperCase();
+                kbd_elements.slice( 1 ).forEach( ( extra_kbd ) => extra_kbd.remove() );
+                shortcut_list.appendChild( shortcut_item );
+                return true;
             }
 
             /*
@@ -5301,18 +5894,19 @@ function initialize( user_options ) {
 
 
     function update_display_mode() {
-        if ( is_night_mode() ) {
-            d.body.setAttribute( 'data-nightmode', 'true' );
-        }
-        else {
-            d.body.setAttribute( 'data-nightmode', 'false' );
+        var mode = is_night_mode() ? 'true' : 'false';
+        if ( d.body.getAttribute( 'data-nightmode' ) !== mode ) {
+            d.body.setAttribute( 'data-nightmode', mode );
         }
     } // end of update_display_mode()
 
 
     function start_mutation_observer() {
-        var observer = new MutationObserver( function ( records ) {
-                if ( ! is_valid_url() ) { // ※ History API によりページ遷移無しで移動する場合もあるので毎回チェック
+        var react_css_applied = is_react_page(),
+            react_scan_timer = null,
+            run_react_scan = function () {
+                react_scan_timer = null;
+                if ( ! is_valid_url() ) {
                     return;
                 }
 
@@ -5321,12 +5915,35 @@ function initialize( user_options ) {
                 stop_observe();
 
                 try {
-                    if ( is_react_page() ) {
-                        check_tweets( d.body );
-                        check_help_dialog( d.body );
+                    if ( ( ! react_css_applied ) && is_react_page() ) {
+                        react_css_applied = true;
+                        set_user_css();
                     }
-                    else {
-                        records.forEach( function ( record ) {
+                    check_tweets( d.body );
+                    check_help_dialog( d.body );
+                }
+                finally {
+                    start_observe();
+                }
+            },
+            observer = new MutationObserver( function ( records ) {
+                if ( ! is_valid_url() ) { // ※ History API によりページ遷移無しで移動する場合もあるので毎回チェック
+                    return;
+                }
+
+                if ( is_react_page() ) {
+                    if ( ! react_scan_timer ) {
+                        react_scan_timer = setTimeout( run_react_scan, 100 );
+                    }
+                    return;
+                }
+
+                update_display_mode();
+
+                stop_observe();
+
+                try {
+                    records.forEach( function ( record ) {
                             var target = record.target;
 
                             if ( is_legacy_tweetdeck() ) {
@@ -5370,7 +5987,6 @@ function initialize( user_options ) {
                                 }
                             } );
                         } );
-                    }
                 }
                 finally {
                     start_observe();
@@ -5434,6 +6050,31 @@ function initialize( user_options ) {
             if ( target_tweet ) {
                 button = get_button( target_tweet );
             }
+        }
+        else if ( is_new_x_client() ) {
+            var top_articles = to_array( d.querySelectorAll( 'article' ) ).filter( ( article ) => ! ( article.parentElement && article.parentElement.closest( 'article' ) ) ),
+                active_element = d.activeElement,
+                x_layer = d.querySelector( '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]' );
+
+            if ( active_element && ( active_element !== d.body ) ) {
+                target_tweet = top_article( active_element ) || top_article( active_element.querySelector( 'article' ) );
+            }
+            if ( ! target_tweet ) {
+                var location_tweet_id = get_tweet_id_from_tweet_url( location.href );
+                if ( location_tweet_id ) {
+                    target_tweet = top_articles.find( ( article ) => {
+                        var link = get_tweet_link_on_new_x_client( article );
+                        return link && ( get_tweet_id_from_tweet_url( link.href ) == location_tweet_id );
+                    } );
+                }
+            }
+            if ( ! target_tweet ) {
+                target_tweet = top_articles.find( ( article ) => !! get_button( article ) );
+            }
+            if ( x_layer && ( ! /\/status(?:es)?\/\d+\/(?:photo|video)\/\d+/.test( location.pathname ) ) && ( ! ( target_tweet && x_layer.contains( target_tweet ) ) ) ) {
+                return;
+            }
+            button = get_button( target_tweet );
         }
         else if ( is_react_twitter() ) {
             // TODO: React 版 Twitter の Gallery 表示には未対応
@@ -5608,10 +6249,15 @@ function initialize( user_options ) {
 
     function start_key_observer() {
         function is_valid( active_element ) {
+            if ( ! active_element ) {
+                return true;
+            }
             if (
-                ( ( ( active_element.classList.contains( 'tweet-box' ) ) || ( active_element.getAttribute( 'role' ) == 'textbox' ) || ( active_element.getAttribute( 'name' ) == 'tweet' ) ) && ( active_element.getAttribute( 'contenteditable' ) == 'true' ) ) ||
+                active_element.isContentEditable ||
+                ( active_element.getAttribute( 'contenteditable' ) == 'true' ) ||
+                ( active_element.getAttribute( 'role' ) == 'textbox' ) ||
                 ( active_element.tagName == 'TEXTAREA' ) ||
-                ( ( active_element.tagName == 'INPUT' ) && ( 0 <= [ 'TEXT', 'PASSWORD' ].indexOf( active_element.getAttribute( 'type' ).toUpperCase() ) ) )
+                ( ( active_element.tagName == 'INPUT' ) && ( ! [ 'BUTTON', 'CHECKBOX', 'RADIO', 'SUBMIT', 'RESET', 'IMAGE', 'FILE' ].includes( ( active_element.getAttribute( 'type' ) || 'TEXT' ).toUpperCase() ) ) )
             ) {
                 return false;
             }
@@ -5769,20 +6415,21 @@ function initialize( user_options ) {
             css_rule_lines.push( phone_wallpaper_button_selector + '{font-size: 12px;}' );
 
             if ( is_react_page() ) {
+                css_rule_lines.push( '.' + SCRIPT_NAME + 'DownloadButton, .' + SCRIPT_NAME + 'WallpaperButton, .' + SCRIPT_NAME + 'PhoneWallpaperButton {display: inline-flex; align-items: center; flex-shrink: 0;}' );
                 // Download button - elegant blue outline
-                css_rule_lines.push( download_button_selector + '{background-color: transparent; background-image: none; color: #1da1f2; cursor: pointer; display: inline-block; position: relative; border: 1.5px solid #1da1f2; border-radius: 16px; transition: all 0.2s ease;}' );
+                css_rule_lines.push( download_button_selector + '{background-color: transparent; background-image: none; color: #1da1f2; cursor: pointer; display: inline-block; position: relative; border: 1.5px solid #1da1f2; border-radius: 16px; line-height: 1.4; transition: all 0.2s ease;}' );
                 css_rule_lines.push( download_button_selector + ':hover {background-color: rgba(29, 161, 242, 0.1); text-decoration: none;}' );
                 css_rule_lines.push( 'body[data-nightmode="true"] ' + download_button_selector + '{background-color: transparent; border-color: #1da1f2; color: #1da1f2;}' );
                 css_rule_lines.push( 'body[data-nightmode="true"] ' + download_button_selector + ':hover {background-color: rgba(29, 161, 242, 0.15);}' );
 
                 // Save W button - fresh green fill
-                css_rule_lines.push( wallpaper_button_selector + '{background-color: #17bf63; background-image: none; color: #fff; cursor: pointer; display: inline-block; position: relative; border: none; border-radius: 16px; transition: all 0.2s ease;}' );
+                css_rule_lines.push( wallpaper_button_selector + '{background-color: #17bf63; background-image: none; color: #fff; cursor: pointer; display: inline-block; position: relative; border: none; border-radius: 16px; line-height: 1.4; transition: all 0.2s ease;}' );
                 css_rule_lines.push( wallpaper_button_selector + ':hover {background-color: #14a857; text-decoration: none;}' );
                 css_rule_lines.push( 'body[data-nightmode="true"] ' + wallpaper_button_selector + '{background-color: #17bf63; color: #fff;}' );
                 css_rule_lines.push( 'body[data-nightmode="true"] ' + wallpaper_button_selector + ':hover {background-color: #14a857;}' );
 
                 // Save P button - warm coral fill
-                css_rule_lines.push( phone_wallpaper_button_selector + '{background-color: #f45d22; background-image: none; color: #fff; cursor: pointer; display: inline-block; position: relative; border: none; border-radius: 16px; transition: all 0.2s ease;}' );
+                css_rule_lines.push( phone_wallpaper_button_selector + '{background-color: #f45d22; background-image: none; color: #fff; cursor: pointer; display: inline-block; position: relative; border: none; border-radius: 16px; line-height: 1.4; transition: all 0.2s ease;}' );
                 css_rule_lines.push( phone_wallpaper_button_selector + ':hover {background-color: #d9521e; text-decoration: none;}' );
                 css_rule_lines.push( 'body[data-nightmode="true"] ' + phone_wallpaper_button_selector + '{background-color: #f45d22; color: #fff;}' );
                 css_rule_lines.push( 'body[data-nightmode="true"] ' + phone_wallpaper_button_selector + ':hover {background-color: #d9521e;}' );
@@ -5926,7 +6573,6 @@ async function init_gm_menu() {
                 "DOWNLOAD_PHONE_WALLPAPER_PATH": "携帯壁紙保存先フォルダ(相対パス、例: PhoneWallpaper)",
                 "TAB_SORTING": "タブ並び替え",
                 "TAB_SORTING_ENABLED": "[1][2][3][4]",
-                "DOMATION": "贈り物 🎁 歓迎！",
 
                 "SETTINGS": "設定",
                 "CONTROL": "制御",
@@ -5976,7 +6622,6 @@ async function init_gm_menu() {
                 "DOWNLOAD_PHONE_WALLPAPER_PATH": "Phone wallpaper folder (relative path, e.g., PhoneWallpaper)",
                 "TAB_SORTING": "Tab sorting",
                 "TAB_SORTING_ENABLED": "[1][2][3][4]",
-                "DOMATION": "Your donation is welcome !",
 
                 "SETTINGS": "Settings",
                 "CONTROL": "Control",
@@ -6139,23 +6784,16 @@ async function init_gm_menu() {
                 }
 
                 var config_header = frame_doc.querySelector( `#${config_id}_header` ),
-                    header_link = frame_doc.createElement( 'a' ),
-                    donation_link = frame_doc.createElement( 'a' );
+                    header_link = frame_doc.createElement( 'a' );
 
                 header_link.id = `${config_id}_header-title-link`;
                 header_link.textContent = config_header.textContent;
                 header_link.target = '_blank';
-                header_link.href = GM_info.script.homepage || 'https://github.com/Coxxs/twOpenOriginalImage/';
-
-                donation_link.textContent = messages.DOMATION;
-                donation_link.id = `${config_id}_header-donation-link`;
-                donation_link.target = '_blank';
-                donation_link.href = 'https://memo.furyutei.com/about#send_donation';
+                header_link.href = GM_info.script.homepage || 'https://github.com/blurSong/twOpenOriginalImage/';
 
                 //config_header.classList.remove( 'center' );
                 config_header.textContent = '';
                 config_header.appendChild( header_link );
-                config_header.appendChild( donation_link );
 
                 var save_button = frame_doc.querySelector( `#${config_id}_saveBtn` ),
                     close_button = frame_doc.querySelector( `#${config_id}_closeBtn` ),
@@ -6287,12 +6925,6 @@ async function init_gm_menu() {
             }
 
             #${config_id}_header-title-link {
-            }
-
-            #${config_id}_header-donation-link {
-                position: absolute;
-                inset: auto 8px 4px auto ;
-                font-size: 12px;
             }
 
             #${config_id} button,

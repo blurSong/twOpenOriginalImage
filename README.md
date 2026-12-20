@@ -31,6 +31,12 @@ replace it with the install URL above.
 
 ## Version History
 
+### 0.1.28
+- Support X's redesigned 2026 web client (`xweb`, without `#react-root`, `data-testid`, or `<time>`) while maintaining full compatibility with the classic React client (`rweb`).
+- Fix photo click interception, Download / Save W / Save P buttons, author-handle filenames, quote posts, carousels, 20-photo posts, `[v]` shortcut, and keyboard shortcut help dialog on the new X UI.
+- Support hiding view counts and share buttons on the new X UI without hiding the bookmark button.
+- Support multi-photo resolution on profile media pages and search media pages.
+
 ### 0.1.27
 - Apply the configured image-click action to photo thumbnails on profile media pages.
 
@@ -76,4 +82,4 @@ replace it with the install URL above.
 
 
 ## License
-[MIT](https://github.com/Coxxs/twOpenOriginalImage/blob/main/twOpenOriginalImage.user.js)
+[MIT](https://github.com/blurSong/twOpenOriginalImage/blob/main/twOpenOriginalImage.user.js)
