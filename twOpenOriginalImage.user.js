@@ -4,7 +4,7 @@
 // @namespace       http://furyu.hatenablog.com/
 // @author          blurSong (forked from furyu)
 // @license         MIT
-// @version         0.1.28
+// @version         0.1.29
 // @include         http://twitter.com/*
 // @include         https://twitter.com/*
 // @include         https://x.com/*
@@ -266,7 +266,7 @@ switch ( LANGUAGE ) {
         OPTIONS.HELP_OVERLAY_SHORTCUT_MOVE_PREVIOUS = '[k]前の画像';
         OPTIONS.HELP_OVERLAY_SHORTCUT_DOWNLOAD = '[d]保存';
         OPTIONS.HELP_OVERLAY_SHORTCUT_DOWNLOAD_ZIP = '[z]ZIP';
-        OPTIONS.HELP_OVERLAY_SHORTCUT_SIZE = '[s]サイズ:';
+        OPTIONS.HELP_OVERLAY_SHORTCUT_SIZE = '[f]サイズ:';
         OPTIONS.HELP_OVERLAY_SHORTCUT_SIZE_FULL = '原寸';
         OPTIONS.HELP_OVERLAY_SHORTCUT_SIZE_FIT_WIDTH = '幅調節';
         OPTIONS.HELP_OVERLAY_SHORTCUT_SIZE_FIT_HEIGHT = '高さ調節';
@@ -274,12 +274,9 @@ switch ( LANGUAGE ) {
         OPTIONS.HELP_OVERLAY_SHORTCUT_BGCOLOR = '[b]背景:';
         OPTIONS.HELP_OVERLAY_SHORTCUT_BGCOLOR_BLACK = '黒';
         OPTIONS.HELP_OVERLAY_SHORTCUT_BGCOLOR_WHITE = '白';
-        OPTIONS.HELP_OVERLAY_SHORTCUT_SAVE_WALLPAPER = '[w]壁紙保存';
-        OPTIONS.HELP_OVERLAY_SHORTCUT_SAVE_PHONE_WALLPAPER = '[p]携帯壁紙';
+        OPTIONS.HELP_OVERLAY_SHORTCUT_SAVE_WALLPAPER = '[s]壁紙保存';
         OPTIONS.BUTTON_SAVE_WALLPAPER_TEXT = 'W';
-        OPTIONS.BUTTON_SAVE_PHONE_WALLPAPER_TEXT = 'P';
-        OPTIONS.BUTTON_HELP_SAVE_WALLPAPER = '壁紙として保存';
-        OPTIONS.BUTTON_HELP_SAVE_PHONE_WALLPAPER = '携帯壁紙として保存';
+        OPTIONS.BUTTON_HELP_SAVE_WALLPAPER = '壁紙として自動判別保存（横・正方形: PC / 縦: 携帯）';
         OPTIONS.BUTTON_DOWNLOAD_TEXT = 'Download';
         OPTIONS.BUTTON_HELP_DOWNLOAD = '全ての画像をダウンロード';
         break;
@@ -299,7 +296,7 @@ switch ( LANGUAGE ) {
         OPTIONS.HELP_OVERLAY_SHORTCUT_MOVE_PREVIOUS = '[k]previous';
         OPTIONS.HELP_OVERLAY_SHORTCUT_DOWNLOAD = '[d]download';
         OPTIONS.HELP_OVERLAY_SHORTCUT_DOWNLOAD_ZIP = '[z]zip';
-        OPTIONS.HELP_OVERLAY_SHORTCUT_SIZE = '[s]size:';
+        OPTIONS.HELP_OVERLAY_SHORTCUT_SIZE = '[f]size:';
         OPTIONS.HELP_OVERLAY_SHORTCUT_SIZE_FULL = 'full';
         OPTIONS.HELP_OVERLAY_SHORTCUT_SIZE_FIT_WIDTH = 'fit-width';
         OPTIONS.HELP_OVERLAY_SHORTCUT_SIZE_FIT_HEIGHT = 'fit-height';
@@ -307,12 +304,9 @@ switch ( LANGUAGE ) {
         OPTIONS.HELP_OVERLAY_SHORTCUT_BGCOLOR = '[b]bgcolor:';
         OPTIONS.HELP_OVERLAY_SHORTCUT_BGCOLOR_BLACK = 'black';
         OPTIONS.HELP_OVERLAY_SHORTCUT_BGCOLOR_WHITE = 'white';
-        OPTIONS.HELP_OVERLAY_SHORTCUT_SAVE_WALLPAPER = '[w]save-wallpaper';
-        OPTIONS.HELP_OVERLAY_SHORTCUT_SAVE_PHONE_WALLPAPER = '[p]save-phone-wallpaper';
+        OPTIONS.HELP_OVERLAY_SHORTCUT_SAVE_WALLPAPER = '[s]save-wallpaper';
         OPTIONS.BUTTON_SAVE_WALLPAPER_TEXT = 'W';
-        OPTIONS.BUTTON_SAVE_PHONE_WALLPAPER_TEXT = 'P';
-        OPTIONS.BUTTON_HELP_SAVE_WALLPAPER = 'Download and save as wallpaper';
-        OPTIONS.BUTTON_HELP_SAVE_PHONE_WALLPAPER = 'Download and save as phone wallpaper';
+        OPTIONS.BUTTON_HELP_SAVE_WALLPAPER = 'Download and save as wallpaper (auto: desktop/phone)';
         OPTIONS.BUTTON_DOWNLOAD_TEXT = 'Download';
         OPTIONS.BUTTON_HELP_DOWNLOAD = 'Download all images';
         break;
@@ -1837,25 +1831,100 @@ async function download_image_to_default( img_url, filename ) {
         }
 
         save_blob( filename, blob );
-        return true;
+        return blob;
     }
     catch ( error ) {
         log_error( 'Download failure:', img_url, filename, error );
-        return false;
+        return null;
     }
 } // end of download_image_to_default()
 
 
-async function save_to_wallpaper( img_url, filename, wallpaper_path ) {
-    if ( ! wallpaper_path ) {
+function has_any_wallpaper_path() {
+    return Boolean( OPTIONS.DOWNLOAD_WALLPAPER_PATH || OPTIONS.DOWNLOAD_PHONE_WALLPAPER_PATH );
+} // end of has_any_wallpaper_path()
+
+
+async function get_blob_image_dimensions( blob ) {
+    if ( ! blob ) {
+        return null;
+    }
+
+    if ( typeof createImageBitmap == 'function' ) {
+        try {
+            var bitmap = await createImageBitmap( blob );
+            var dims = { width : bitmap.width, height : bitmap.height };
+            if ( typeof bitmap.close == 'function' ) {
+                bitmap.close();
+            }
+            if ( dims.width > 0 && dims.height > 0 ) {
+                return dims;
+            }
+        }
+        catch ( error ) {
+            log_warn( 'get_blob_image_dimensions(): createImageBitmap failed, falling back to Image', error );
+        }
+    }
+
+    var object_url = URL.createObjectURL( blob );
+    try {
+        return await new Promise( function ( resolve ) {
+            var img = new Image();
+            img.onload = function () {
+                resolve( ( img.naturalWidth > 0 && img.naturalHeight > 0 ) ? { width : img.naturalWidth, height : img.naturalHeight } : null );
+            };
+            img.onerror = function () {
+                resolve( null );
+            };
+            img.src = object_url;
+        } );
+    }
+    finally {
+        URL.revokeObjectURL( object_url );
+    }
+} // end of get_blob_image_dimensions()
+
+
+function resolve_wallpaper_path_for_dimensions( dimensions ) {
+    if ( dimensions && dimensions.width > 0 && dimensions.height > 0 ) {
+        return ( dimensions.width >= dimensions.height )
+            ? ( OPTIONS.DOWNLOAD_WALLPAPER_PATH || '' )
+            : ( OPTIONS.DOWNLOAD_PHONE_WALLPAPER_PATH || '' );
+    }
+
+    return OPTIONS.DOWNLOAD_WALLPAPER_PATH || OPTIONS.DOWNLOAD_PHONE_WALLPAPER_PATH || '';
+} // end of resolve_wallpaper_path_for_dimensions()
+
+
+async function save_to_wallpaper( img_url, filename, dimensions_or_path ) {
+    var explicit_path = ( typeof dimensions_or_path == 'string' ) ? dimensions_or_path : '';
+    var known_dimensions = ( dimensions_or_path && typeof dimensions_or_path == 'object' && dimensions_or_path.width > 0 && dimensions_or_path.height > 0 )
+        ? dimensions_or_path
+        : null;
+
+    if ( ! explicit_path && ! has_any_wallpaper_path() ) {
         log_warn( 'save_to_wallpaper(): wallpaper_path is not set' );
         alert( 'Wallpaper path is not set. Please configure it in settings.' );
     }
 
     // The default copy also serves as the fallback if the wallpaper download fails.
-    var saved_to_default = await download_image_to_default( img_url, filename );
-    if ( ! saved_to_default || ! wallpaper_path || typeof GM_download != 'function' ) {
+    var blob = await download_image_to_default( img_url, filename );
+    if ( ! blob || typeof GM_download != 'function' ) {
         return;
+    }
+
+    var wallpaper_path = explicit_path;
+    if ( ! wallpaper_path ) {
+        if ( ! has_any_wallpaper_path() ) {
+            return;
+        }
+        var dimensions = known_dimensions || await get_blob_image_dimensions( blob );
+        wallpaper_path = resolve_wallpaper_path_for_dimensions( dimensions );
+        if ( ! wallpaper_path ) {
+            var orientation = ( dimensions && dimensions.height > dimensions.width ) ? 'portrait (phone)' : 'landscape/square (desktop)';
+            log_warn( 'save_to_wallpaper(): no wallpaper path configured for ' + orientation + ' image:', img_url, dimensions );
+            return;
+        }
     }
 
     // Note: Due to browser security restrictions, userscripts cannot save files to arbitrary absolute paths.
@@ -2722,24 +2791,6 @@ function initialize( user_options ) {
                 return button_container_template;
             } )(),
 
-            // Phone wallpaper button template
-            phone_wallpaper_button_template = ( function () {
-                var button_container_template = d.createElement( 'div' ),
-                    button = d.createElement( 'button' ),
-                    button_container_style = button_container_template.style,
-                    button_style = button.style;
-
-                button.className = 'btn phone-wallpaper-btn';
-                button.textContent = OPTIONS.BUTTON_SAVE_PHONE_WALLPAPER_TEXT;
-                button.title = OPTIONS.BUTTON_HELP_SAVE_PHONE_WALLPAPER;
-                button_container_template.className = 'ProfileTweet-action ' + SCRIPT_NAME + 'PhoneWallpaperButton js-tooltip';
-                button_container_template.appendChild( button );
-                button_style.position = 'relative';
-                button_style.marginLeft = '4px';
-
-                return button_container_template;
-            } )(),
-
             // Download button template (download all images to default folder)
             download_button_template = ( function () {
                 var button_container_template = d.createElement( 'div' ),
@@ -3184,7 +3235,7 @@ function initialize( user_options ) {
                         } // end of image_overlay_container_download_current_image()
 
 
-                        function image_overlay_container_save_to_wallpaper( wallpaper_path ) {
+                        function image_overlay_container_save_to_wallpaper() {
                             var current_container = image_overlay_container.querySelector( '.image-link-container.current' );
                             if ( ! current_container ) {
                                 return;
@@ -3196,9 +3247,13 @@ function initialize( user_options ) {
                             }
 
                             var img_url = download_link.href,
-                                img_filename = download_link.download || get_img_filename( img_url );
+                                img_filename = download_link.download || get_img_filename( img_url ),
+                                original_image = current_container.querySelector( 'img.original-image' ),
+                                dimensions = ( original_image && original_image.naturalWidth > 0 && original_image.naturalHeight > 0 )
+                                    ? { width : original_image.naturalWidth, height : original_image.naturalHeight }
+                                    : null;
 
-                            return save_to_wallpaper( img_url, img_filename, wallpaper_path );
+                            return save_to_wallpaper( img_url, img_filename, dimensions );
                         } // end of image_overlay_container_save_to_wallpaper()
 
 
@@ -3373,12 +3428,7 @@ function initialize( user_options ) {
 
                         add_event( image_overlay_container, 'save-to-wallpaper', function () {
                             clear_timerid_list();
-                            image_overlay_container_save_to_wallpaper( OPTIONS.DOWNLOAD_WALLPAPER_PATH );
-                        } );
-
-                        add_event( image_overlay_container, 'save-to-phone-wallpaper', function () {
-                            clear_timerid_list();
-                            image_overlay_container_save_to_wallpaper( OPTIONS.DOWNLOAD_PHONE_WALLPAPER_PATH );
+                            image_overlay_container_save_to_wallpaper();
                         } );
 
                         d.body.appendChild( image_overlay_container );
@@ -4005,8 +4055,8 @@ function initialize( user_options ) {
                 image_overlay_shortcut_help.appendChild( help_download_zip );
             }
 
-            // Add wallpaper save help buttons
-            if ( OPTIONS.DOWNLOAD_HELPER_SCRIPT_IS_VALID && OPTIONS.DOWNLOAD_WALLPAPER_PATH && tweet_url ) {
+            // Add wallpaper save help button
+            if ( OPTIONS.DOWNLOAD_HELPER_SCRIPT_IS_VALID && has_any_wallpaper_path() && tweet_url ) {
                 var help_save_wallpaper = import_node( help_item_template );
 
                 help_save_wallpaper.classList.add( 'help-save-wallpaper' );
@@ -4022,24 +4072,6 @@ function initialize( user_options ) {
                 } );
 
                 image_overlay_shortcut_help.appendChild( help_save_wallpaper );
-            }
-
-            if ( OPTIONS.DOWNLOAD_HELPER_SCRIPT_IS_VALID && OPTIONS.DOWNLOAD_PHONE_WALLPAPER_PATH && tweet_url ) {
-                var help_save_phone_wallpaper = import_node( help_item_template );
-
-                help_save_phone_wallpaper.classList.add( 'help-save-phone-wallpaper' );
-                help_save_phone_wallpaper.appendChild( d.createTextNode( OPTIONS.HELP_OVERLAY_SHORTCUT_SAVE_PHONE_WALLPAPER ) );
-
-                add_event( help_save_phone_wallpaper, 'click', function ( event ) {
-                    event.stopPropagation();
-                    event.preventDefault();
-
-                    fire_event( image_overlay_container, 'save-to-phone-wallpaper' );
-
-                    return false;
-                } );
-
-                image_overlay_shortcut_help.appendChild( help_save_phone_wallpaper );
             }
 
             var toggle_image_size = ( function () {
@@ -4728,7 +4760,7 @@ function initialize( user_options ) {
                     old_button.classList.add( 'removed' );
                 }
                 if ( old_button.parentNode ) {
-                    [ 'DownloadButton', 'WallpaperButton', 'PhoneWallpaperButton' ].forEach( function ( suffix ) {
+                    [ 'DownloadButton', 'WallpaperButton' ].forEach( function ( suffix ) {
                         to_array( old_button.parentNode.querySelectorAll( '.' + SCRIPT_NAME + suffix ) ).forEach( function ( extra_button ) {
                             if ( extra_button.parentNode ) {
                                 extra_button.parentNode.removeChild( extra_button );
@@ -5452,7 +5484,7 @@ function initialize( user_options ) {
 
             insert_button();
 
-            // Hide the original button (we'll use Download, Save W, Save P instead)
+            // Hide the original button (we'll use Download and Wallpaper instead)
             button_container.style.display = 'none';
 
             // Add Download button (downloads all images to default folder)
@@ -5479,49 +5511,29 @@ function initialize( user_options ) {
                 button_container.parentNode.insertBefore( download_button_container, button_container.nextSibling );
             }
 
-            // Add wallpaper buttons (Save W, Save P)
-            var wallpaper_button_container = null,
-                phone_wallpaper_button_container = null;
-
-            async function save_images_to_wallpaper( wallpaper_path ) {
+            // Add auto-routing wallpaper button
+            async function save_images_to_wallpaper() {
                 for ( const source_img_url of img_urls ) {
                     var img_url = await find_valid_img_url( source_img_url ),
                         img_filename = get_img_filename( img_url, image_authors[ get_img_id( img_url ) ] );
 
-                    await save_to_wallpaper( img_url, img_filename, wallpaper_path );
+                    await save_to_wallpaper( img_url, img_filename );
                 }
             }
 
-            if ( OPTIONS.DOWNLOAD_WALLPAPER_PATH ) {
-                wallpaper_button_container = wallpaper_button_template.cloneNode( true );
-                var wallpaper_button = wallpaper_button_container.querySelector( 'button' );
+            if ( has_any_wallpaper_path() ) {
+                var wallpaper_button_container = wallpaper_button_template.cloneNode( true ),
+                    wallpaper_button = wallpaper_button_container.querySelector( 'button' );
 
                 add_event( wallpaper_button, 'click', function ( event ) {
                     event.stopPropagation();
                     event.preventDefault();
-                    save_images_to_wallpaper( OPTIONS.DOWNLOAD_WALLPAPER_PATH );
+                    save_images_to_wallpaper();
                     return false;
                 } );
 
                 if ( download_button_container.parentNode ) {
                     download_button_container.parentNode.insertBefore( wallpaper_button_container, download_button_container.nextSibling );
-                }
-            }
-
-            if ( OPTIONS.DOWNLOAD_PHONE_WALLPAPER_PATH ) {
-                phone_wallpaper_button_container = phone_wallpaper_button_template.cloneNode( true );
-                var phone_wallpaper_button = phone_wallpaper_button_container.querySelector( 'button' );
-
-                add_event( phone_wallpaper_button, 'click', function ( event ) {
-                    event.stopPropagation();
-                    event.preventDefault();
-                    save_images_to_wallpaper( OPTIONS.DOWNLOAD_PHONE_WALLPAPER_PATH );
-                    return false;
-                } );
-
-                var insert_after = wallpaper_button_container || download_button_container;
-                if ( insert_after.parentNode ) {
-                    insert_after.parentNode.insertBefore( phone_wallpaper_button_container, insert_after.nextSibling );
                 }
             }
 
@@ -6188,20 +6200,12 @@ function initialize( user_options ) {
                     fire_event( image_overlay_container, 'download-image-zip' );
                 }
                 break;
-            case 87 : // [w]
-                if ( OPTIONS.DOWNLOAD_WALLPAPER_PATH ) {
+            case 83 : // [s]
+                if ( has_any_wallpaper_path() ) {
                     fire_event( image_overlay_container, 'save-to-wallpaper' );
                 }
-                else {
-                    fire_event( image_overlay_container, 'toggle-image-size' );
-                }
                 break;
-            case 80 : // [p]
-                if ( OPTIONS.DOWNLOAD_PHONE_WALLPAPER_PATH ) {
-                    fire_event( image_overlay_container, 'save-to-phone-wallpaper' );
-                }
-                break;
-            case 83 : // [s]
+            case 70 : // [f]
                 fire_event( image_overlay_container, 'toggle-image-size' );
                 break;
             case 66 : // [b]
@@ -6374,29 +6378,23 @@ function initialize( user_options ) {
         var button_selector = '.' + SCRIPT_NAME + 'Button button.btn',
             download_button_selector = '.' + SCRIPT_NAME + 'DownloadButton button.btn',
             wallpaper_button_selector = '.' + SCRIPT_NAME + 'WallpaperButton button.btn',
-            phone_wallpaper_button_selector = '.' + SCRIPT_NAME + 'PhoneWallpaperButton button.btn',
             css_rule_lines = [
                 // Base styles for all buttons
                 button_selector + '{padding:2px 6px; font-weight:normal; min-height:16px; white-space:nowrap;}',
                 download_button_selector + '{padding:2px 8px; font-weight:500; min-height:16px; white-space:nowrap; border-radius: 16px; cursor: pointer;}',
-                wallpaper_button_selector + '{padding:2px 8px; font-weight:500; min-height:16px; white-space:nowrap; margin-left:4px; border-radius: 16px; cursor: pointer;}',
-                phone_wallpaper_button_selector + '{padding:2px 8px; font-weight:500; min-height:16px; white-space:nowrap; margin-left:4px; border-radius: 16px; cursor: pointer;}'
+                wallpaper_button_selector + '{padding:2px 8px; font-weight:500; min-height:16px; white-space:nowrap; margin-left:4px; border-radius: 16px; cursor: pointer;}'
             ];
 
         // Download button: Elegant blue with border only (no fill)
-        // Save W button: Fresh green fill with white text
-        // Save P button: Warm coral/orange fill with white text
+        // Wallpaper button: Fresh green fill with white text
 
         if ( is_react_tweetdeck() ) {
             // Download button - blue outline style
             css_rule_lines.push( download_button_selector + '{margin: 8px 0 8px 0; padding: 0 10px; border: solid 1.5px #1da1f2; border-radius: 16px; font-size: 12px; color: #1da1f2; background-color: transparent;}' );
             css_rule_lines.push( download_button_selector + ':hover{background: rgba(29, 161, 242, 0.1);}' );
-            // Save W button - green filled
+            // Wallpaper button - green filled
             css_rule_lines.push( wallpaper_button_selector + '{margin: 8px 0 8px 4px; padding: 0 10px; border: none; border-radius: 16px; font-size: 12px; color: #fff; background-color: #17bf63;}' );
             css_rule_lines.push( wallpaper_button_selector + ':hover{background-color: #14a857;}' );
-            // Save P button - coral filled
-            css_rule_lines.push( phone_wallpaper_button_selector + '{margin: 8px 0 8px 4px; padding: 0 10px; border: none; border-radius: 16px; font-size: 12px; color: #fff; background-color: #f45d22;}' );
-            css_rule_lines.push( phone_wallpaper_button_selector + ':hover{background-color: #d9521e;}' );
             // Dark mode adjustments
             css_rule_lines.push( 'html.dark ' + download_button_selector + '{background: transparent; border-color: #1da1f2; color: #1da1f2;}' );
             css_rule_lines.push( 'html.dark ' + download_button_selector + ':hover{background: rgba(29, 161, 242, 0.15);}' );
@@ -6404,7 +6402,6 @@ function initialize( user_options ) {
         else if ( is_legacy_tweetdeck() ) {
             css_rule_lines.push( download_button_selector + '{margin: 8px 0 8px 0; padding: 0 10px; border: solid 1.5px #1da1f2; border-radius: 16px; font-size: 12px; color: #1da1f2; background-color: transparent;}' );
             css_rule_lines.push( wallpaper_button_selector + '{margin: 8px 0 8px 4px; padding: 0 10px; border: none; border-radius: 16px; font-size: 12px; color: #fff; background-color: #17bf63;}' );
-            css_rule_lines.push( phone_wallpaper_button_selector + '{margin: 8px 0 8px 4px; padding: 0 10px; border: none; border-radius: 16px; font-size: 12px; color: #fff; background-color: #f45d22;}' );
             css_rule_lines.push( 'html.dark ' + download_button_selector + '{background: transparent;}' );
             css_rule_lines.push( 'html.dark ' + download_button_selector + ':hover{background: rgba(29, 161, 242, 0.15);}' );
         }
@@ -6412,27 +6409,20 @@ function initialize( user_options ) {
             css_rule_lines.push( button_selector + '{font-size: 12px;}' );
             css_rule_lines.push( download_button_selector + '{font-size: 12px;}' );
             css_rule_lines.push( wallpaper_button_selector + '{font-size: 12px;}' );
-            css_rule_lines.push( phone_wallpaper_button_selector + '{font-size: 12px;}' );
 
             if ( is_react_page() ) {
-                css_rule_lines.push( '.' + SCRIPT_NAME + 'DownloadButton, .' + SCRIPT_NAME + 'WallpaperButton, .' + SCRIPT_NAME + 'PhoneWallpaperButton {display: inline-flex; align-items: center; flex-shrink: 0;}' );
+                css_rule_lines.push( '.' + SCRIPT_NAME + 'DownloadButton, .' + SCRIPT_NAME + 'WallpaperButton {display: inline-flex; align-items: center; flex-shrink: 0;}' );
                 // Download button - elegant blue outline
                 css_rule_lines.push( download_button_selector + '{background-color: transparent; background-image: none; color: #1da1f2; cursor: pointer; display: inline-block; position: relative; border: 1.5px solid #1da1f2; border-radius: 16px; line-height: 1.4; transition: all 0.2s ease;}' );
                 css_rule_lines.push( download_button_selector + ':hover {background-color: rgba(29, 161, 242, 0.1); text-decoration: none;}' );
                 css_rule_lines.push( 'body[data-nightmode="true"] ' + download_button_selector + '{background-color: transparent; border-color: #1da1f2; color: #1da1f2;}' );
                 css_rule_lines.push( 'body[data-nightmode="true"] ' + download_button_selector + ':hover {background-color: rgba(29, 161, 242, 0.15);}' );
 
-                // Save W button - fresh green fill
+                // Wallpaper button - fresh green fill
                 css_rule_lines.push( wallpaper_button_selector + '{background-color: #17bf63; background-image: none; color: #fff; cursor: pointer; display: inline-block; position: relative; border: none; border-radius: 16px; line-height: 1.4; transition: all 0.2s ease;}' );
                 css_rule_lines.push( wallpaper_button_selector + ':hover {background-color: #14a857; text-decoration: none;}' );
                 css_rule_lines.push( 'body[data-nightmode="true"] ' + wallpaper_button_selector + '{background-color: #17bf63; color: #fff;}' );
                 css_rule_lines.push( 'body[data-nightmode="true"] ' + wallpaper_button_selector + ':hover {background-color: #14a857;}' );
-
-                // Save P button - warm coral fill
-                css_rule_lines.push( phone_wallpaper_button_selector + '{background-color: #f45d22; background-image: none; color: #fff; cursor: pointer; display: inline-block; position: relative; border: none; border-radius: 16px; line-height: 1.4; transition: all 0.2s ease;}' );
-                css_rule_lines.push( phone_wallpaper_button_selector + ':hover {background-color: #d9521e; text-decoration: none;}' );
-                css_rule_lines.push( 'body[data-nightmode="true"] ' + phone_wallpaper_button_selector + '{background-color: #f45d22; color: #fff;}' );
-                css_rule_lines.push( 'body[data-nightmode="true"] ' + phone_wallpaper_button_selector + ':hover {background-color: #d9521e;}' );
             }
         }
 

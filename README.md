@@ -4,15 +4,15 @@
 
 This fork adds the following features:
 
-- **Wallpaper Save Buttons**: Added "W" and "P" buttons on timeline tweets for quick wallpaper saving
+- **Auto-Routing Wallpaper Button**: Unified "W" button on timeline tweets that automatically saves landscape/square images (`width >= height`) to the desktop wallpaper folder and portrait images (`height > width`) to the phone wallpaper folder
 - **Download Button**: New "Download" button to download all images directly (without ZIP)
-- **Keyboard Shortcuts**: Press <kbd>w</kbd> or <kbd>p</kbd> in overlay view to save as wallpaper
+- **Keyboard Shortcuts**: Press <kbd>s</kbd> in overlay view to auto-save as desktop/phone wallpaper, and <kbd>f</kbd> to toggle image display size
 - **Resolution Display**: Shows image dimensions in the overlay status bar
 - **Custom Save Paths**: Configure wallpaper and phone wallpaper save paths in settings
 - **Add Setting to Hide <kbd>z</kbd> in Overlay**: Since downloading all images as a zip is not always needed
 - **Add Setting to Hide View Count and Share of X**: Same as above
 
-When press `W` or `P` buttons or their corresponding keyborad shortcuts. The image are also download to the default folder of the browser.
+When pressing the `W` button or <kbd>s</kbd> shortcut, the image is also saved to the browser's default download folder.
 
 <br>
 <img src="image.png" width="400">
@@ -30,6 +30,10 @@ If the script settings still show a custom **Update URL** pointing to `Coxxs`,
 replace it with the install URL above.
 
 ## Version History
+
+### 0.1.29
+- Merge desktop (`W`) and phone (`P`) wallpaper buttons into a single auto-routing `W` button that inspects each image's real dimensions (`width >= height` → desktop wallpaper folder, `height > width` → phone wallpaper folder) with zero extra network requests.
+- Update overlay keyboard shortcuts: press <kbd>s</kbd> to auto-save wallpaper and <kbd>f</kbd> to toggle image display size.
 
 ### 0.1.28
 - Support X's redesigned 2026 web client (`xweb`, without `#react-root`, `data-testid`, or `<time>`) while maintaining full compatibility with the classic React client (`rweb`).
